@@ -298,7 +298,12 @@ export function initApp(config = {}) {
       try { sessionStorage.removeItem(PENDING_CENTRE_KEY); } catch { /* storage may be blocked */ }
       try { localStorage.removeItem(PENDING_CENTRE_KEY); } catch { /* storage may be blocked */ }
     }
+    // Admin and centre admin accounts are switched off for now: only coach
+    // and dev accounts are used. Set to true to bring them back later.
+    const ADMIN_ROLES_ENABLED = false;
     let requestedCentre = null;
+    // True when requestedCentre came from the signed-in account, not the URL.
+    let centreFromAccount = false;
     // { status: "loading" | "ready" | "missing" | "error", page }
     let publicCoachPage = null;
     let centreRouteLoadFailed = false;
@@ -2224,13 +2229,14 @@ export function initApp(config = {}) {
       let centreId = supabase ? null : metadataCentreId;
       let centreMembership = null;
       authHomeCentre = null;
+      if (centreFromAccount) { requestedCentre = null; centreFromAccount = false; }
       if (supabase) {
         // An account can have several membership rows (older data). Read them
         // all instead of expecting exactly one, then prefer the centre being
         // opened, then the centre saved on the account, then any.
         const { data: memberships, error: membershipError } = await supabase
           .from("centre_memberships")
-          .select("centre_id, role, centres(name, slug)")
+          .select("centre_id, role, centres(id, name, slug, sport, status, logo_url, activated_at)")
           .eq("user_id", user.id);
         const list = Array.isArray(memberships) ? memberships : [];
         centreMembership = (requestedCentre && list.find(item => item.centre_id === requestedCentre.id))
@@ -2264,7 +2270,7 @@ export function initApp(config = {}) {
         // OAuth account provisioning runs in a database trigger and can lag
         // behind the auth session by a few hundred milliseconds.
         // Centre admins don't need a coach row, so don't wait for one.
-        const coachAttempts = centreMembership?.role === "centre_admin" || ["dev", "admin"].includes(String(appRole || "")) ? 1 : 10;
+        const coachAttempts = (ADMIN_ROLES_ENABLED && centreMembership?.role === "centre_admin") || ["dev", "admin"].includes(String(appRole || "")) ? 1 : 10;
         for (let attempt = 0; attempt < coachAttempts && !coach; attempt += 1) {
           const { data } = await supabase.from("coaches").select("*").eq("id", user.id).maybeSingle();
           if (data) {
@@ -2315,9 +2321,9 @@ export function initApp(config = {}) {
         reportStartOpen = false;
       }
       state.auth = {
-        role: appRole === "dev" || appRole === "admin"
+        role: appRole === "dev" || (ADMIN_ROLES_ENABLED && appRole === "admin")
           ? appRole
-          : centreMembership?.role === "centre_admin" ? "centre_admin" : centreId && coach ? "coach" : null,
+          : ADMIN_ROLES_ENABLED && centreMembership?.role === "centre_admin" ? "centre_admin" : centreId && coach ? "coach" : null,
         coachId: coach?.id || null,
         userId: user.id,
         centreId,
@@ -2325,6 +2331,13 @@ export function initApp(config = {}) {
       };
       if (state.auth.role === "dev") {
         state.ui.page = "centre-settings";
+      }
+      // Opened without a centre link (e.g. the main page): brand the dashboard
+      // with the account's own centre instead of "JomNittaku".
+      if (!requestedCentre && ["centre_admin", "coach"].includes(state.auth.role)
+        && centreMembership?.centres?.id === centreId && centreMembership.centres.name) {
+        requestedCentre = centreMembership.centres;
+        centreFromAccount = true;
       }
       if (!state.auth.role) {
         await supabase.auth.signOut();
@@ -2413,6 +2426,7 @@ export function initApp(config = {}) {
       }
       invalidateReportReads();
       if (supabase) await supabase.auth.signOut();
+      if (centreFromAccount) { requestedCentre = null; centreFromAccount = false; }
       state.auth = { role: null, coachId: null, userId: null, centreId: null, email: "" };
       loginError = "";
       driveConnectionError = "";
@@ -2841,12 +2855,12 @@ export function initApp(config = {}) {
       const items = getStudentsNeedingReport();
       return `
         <aside class="table-card needs-attention">
-          <div class="section-title"><h2>Needs attention</h2><p>Students due for a report.</p></div>
+          <div class="section-title"><h2>Pending reports</h2><p>Students waiting for a report.</p></div>
           ${items.length ? items.map(({ student, last }) => `
             <div class="needs-attention-row">
               ${avatarMarkup(student.name, student.photo)}
               <span class="needs-attention-copy"><strong>${escapeHtml(student.name)}</strong><small>${last ? `Last report ${escapeHtml(formatShortDate(last))}` : "No report yet"}</small></span>
-              <button class="secondary-btn" data-action="new-report">Report</button>
+              <button class="secondary-btn" data-action="new-report" data-student-id="${escapeHtml(student.id)}">Report</button>
             </div>`).join("") : `<p class="needs-attention-empty">All caught up. Every student has a recent report.</p>`}
         </aside>
       `;
@@ -4167,7 +4181,7 @@ export function initApp(config = {}) {
       const sortedCentres = centres.slice().sort((a, b) => a.name.localeCompare(b.name));
       const normalizedMemberships = filteredMemberships;
       const searchedMemberships = normalizedMemberships.filter(member => [member.name, member.email, member.centre.name].join(" ").toLowerCase().includes(devCentreCoachSearch));
-      return `<section class="page ${state.ui.page === "centre-coaches" ? "active" : ""}"><div class="table-card"><div class="table-topline"><div class="section-title"><h2>Centre coaches</h2><p>${searchedMemberships.length} centre account${searchedMemberships.length === 1 ? "" : "s"} · Promote a coach to centre admin when needed.</p></div></div><div class="students-filter-bar"><input id="devCentreCoachSearch" class="search-input" type="search" placeholder="Search coach, email or centre" value="${escapeHtml(devCentreCoachSearch)}"><select id="dev-centre-coach-filter" class="filter-select" data-dev-centre-filter><option value="">All centres</option>${sortedCentres.map(centre => `<option value="${escapeHtml(centre.id)}" ${devCentreCoachFilter === centre.id ? "selected" : ""}>${escapeHtml(centre.name)}</option>`).join("")}</select></div><div class="table-wrap" style="margin-top:18px;"><table id="devCentreCoachesTable"><thead><tr><th>COACH</th><th>EMAIL</th><th>CENTRE</th><th>ROLE</th><th>ACTION</th></tr></thead><tbody>${searchedMemberships.length ? searchedMemberships.map(member => { const photo = member.photo || member.photo_url || ""; const roleLabel = member.role === "centre_admin" ? "Admin" : "Coach"; return `<tr><td data-label="Coach"><div class="person-cell">${avatarMarkup(member.name, photo)}<strong>${escapeHtml(member.name)}</strong></div></td><td data-label="Email">${escapeHtml(member.email)}</td><td data-label="Centre">${escapeHtml(member.centre.name)}</td><td data-label="Role"><span class="badge ${member.role === "centre_admin" ? "green" : "grey"}">${roleLabel}</span></td><td>${member.role === "centre_admin" ? `<button class="secondary-btn" data-action="set-centre-coach" data-centre-id="${member.centre.id}" data-user-id="${member.user_id}">Make coach</button>` : `<button class="secondary-btn" data-action="set-centre-admin" data-centre-id="${member.centre.id}" data-user-id="${member.user_id}">Make admin</button>`}</td></tr>`; }).join("") : `<tr><td colspan="5" class="muted">No centre accounts match this filter.</td></tr>`}</tbody></table></div></div></section>`;
+      return `<section class="page ${state.ui.page === "centre-coaches" ? "active" : ""}"><div class="table-card"><div class="table-topline"><div class="section-title"><h2>Centre coaches</h2><p>${searchedMemberships.length} centre account${searchedMemberships.length === 1 ? "" : "s"}${ADMIN_ROLES_ENABLED ? " · Promote a coach to centre admin when needed." : ""}</p></div></div><div class="students-filter-bar"><input id="devCentreCoachSearch" class="search-input" type="search" placeholder="Search coach, email or centre" value="${escapeHtml(devCentreCoachSearch)}"><select id="dev-centre-coach-filter" class="filter-select" data-dev-centre-filter><option value="">All centres</option>${sortedCentres.map(centre => `<option value="${escapeHtml(centre.id)}" ${devCentreCoachFilter === centre.id ? "selected" : ""}>${escapeHtml(centre.name)}</option>`).join("")}</select></div><div class="table-wrap" style="margin-top:18px;"><table id="devCentreCoachesTable"><thead><tr><th>COACH</th><th>EMAIL</th><th>CENTRE</th><th>ROLE</th><th>ACTION</th></tr></thead><tbody>${searchedMemberships.length ? searchedMemberships.map(member => { const photo = member.photo || member.photo_url || ""; const roleLabel = member.role === "centre_admin" ? "Admin" : "Coach"; return `<tr><td data-label="Coach"><div class="person-cell">${avatarMarkup(member.name, photo)}<strong>${escapeHtml(member.name)}</strong></div></td><td data-label="Email">${escapeHtml(member.email)}</td><td data-label="Centre">${escapeHtml(member.centre.name)}</td><td data-label="Role"><span class="badge ${member.role === "centre_admin" ? "green" : "grey"}">${roleLabel}</span></td><td>${member.role === "centre_admin" ? `<button class="secondary-btn" data-action="set-centre-coach" data-centre-id="${member.centre.id}" data-user-id="${member.user_id}">Make coach</button>` : ADMIN_ROLES_ENABLED ? `<button class="secondary-btn" data-action="set-centre-admin" data-centre-id="${member.centre.id}" data-user-id="${member.user_id}">Make admin</button>` : ""}</td></tr>`; }).join("") : `<tr><td colspan="5" class="muted">No centre accounts match this filter.</td></tr>`}</tbody></table></div></div></section>`;
     }
 
     // The centre QR page uses the same light link page as coaches.
@@ -5190,7 +5204,7 @@ export function initApp(config = {}) {
         return render();
       }
       if (action === "back-from-profile") return navigate("overview");
-      if (action === "new-report") return startReportFlow();
+      if (action === "new-report") return startReportFlow(event.currentTarget.dataset.studentId || "");
       if (action === "confirm-report-start") return confirmReportStart();
       if (action === "save-close-wizard") return closeWizard();
       if (action === "wizard-save-draft") return saveWizardDraftNow(event.currentTarget);
@@ -5622,11 +5636,11 @@ export function initApp(config = {}) {
       if (document.visibilityState === "visible" && hybridWorkspace) syncLocalDrafts();
     });
 
-    async function startReportFlow() {
+    async function startReportFlow(studentId = "") {
       if (!state.auth.role || state.auth.role === "dev") return;
       if (isCertificatePreview) {
         reportStoreStatus = "ready";
-        return createReportDraft(getCurrentCoach());
+        return createReportDraft(getCurrentCoach(), studentId);
       }
       if (reportLoadPromise || reportStoreStatus === "loading") await loadReportsFromDrive();
       if (state.auth.role === "admin" && !activeReportCentreId) {
@@ -5646,6 +5660,17 @@ export function initApp(config = {}) {
       // New drafts and finalized reports still use the authenticated Drive
       // save actions, so let connected users continue creating a report.
       if (listUnavailable) reportStoreStatus = "ready";
+      // Started from a specific student (e.g. Pending reports): the student
+      // already has a coach, so skip the coach picker and go straight in.
+      if (studentId) {
+        const student = getStudentById(studentId);
+        const coach = student && getReportCoaches().find(candidate => candidate.id === student.coachId);
+        if (!coach) {
+          alert(student ? `${student.name}'s coach hasn't connected Google Drive yet, so a report can't be started.` : "Student not found.");
+          return;
+        }
+        return createReportDraft(coach, studentId);
+      }
       if (state.auth.role !== "coach" && getReportCoaches().length === 0) {
         alert("No coaches have connected their own Google Drive yet. Ask a coach to connect from their dashboard settings.");
         return;
@@ -5657,13 +5682,25 @@ export function initApp(config = {}) {
       return createReportDraft(getCurrentCoach());
     }
 
-    async function createReportDraft(coach) {
+    async function createReportDraft(coach, studentId = "") {
       if (!coach?.id || !getReportCoaches().some(candidate => candidate.id === coach.id)) return;
+      const newestFirst = (a, b) => String(b.date || "").localeCompare(String(a.date || "")) || String(b.time || "").localeCompare(String(a.time || ""));
+      if (studentId) {
+        const studentDraft = Object.values(state.reportDrafts)
+          .filter(draft => draft.coachId === coach.id && draft.studentId === studentId)
+          .sort(newestFirst)[0];
+        if (studentDraft) {
+          wizardDraftId = studentDraft.id;
+          render();
+          return;
+        }
+      }
       const reusableDraft = Object.values(state.reportDrafts)
         .filter(draft => draft.coachId === coach.id && !draft.studentId)
-        .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")) || String(b.time || "").localeCompare(String(a.time || "")))[0];
+        .sort(newestFirst)[0];
       if (reusableDraft) {
         wizardDraftId = reusableDraft.id;
+        if (studentId) return preselectStudent(reusableDraft, studentId);
         render();
         return;
       }
@@ -5687,8 +5724,23 @@ export function initApp(config = {}) {
       };
       ensureDraftCertificateDesign(state.reportDrafts[id]);
       wizardDraftId = id;
+      if (studentId) return preselectStudent(state.reportDrafts[id], studentId);
       render();
       flushDraftSave(state.reportDrafts[id]).catch(error => {
+        reportStoreError = error.message || "Unable to save report draft.";
+        updateReportSaveStatus(reportStoreError);
+      });
+    }
+
+    function preselectStudent(draft, studentId) {
+      const student = getStudentById(studentId);
+      if (student && student.coachId === draft.coachId) {
+        draft.studentId = studentId;
+        draft.lessonNumber = (Number(student.lessons) || 0) + 1;
+        draft.step = Math.max(Number(draft.step) || 1, 2);
+      }
+      render();
+      flushDraftSave(draft).catch(error => {
         reportStoreError = error.message || "Unable to save report draft.";
         updateReportSaveStatus(reportStoreError);
       });

@@ -450,7 +450,8 @@ test('signing in at another centre\'s link never moves the account and points to
   });
   await settled(h);
   assert.equal(h.calls.filter(c => c.action === 'provision-google-member').length, 0);
-  assert.equal(h.api.state.auth.role, 'centre_admin');
+  // Centre admin accounts are switched off for now and sign in as coaches.
+  assert.equal(h.api.state.auth.role, 'coach');
   assert.equal(h.api.state.auth.centreId, 'centre-2');
   h.api.render();
   assert.match(h.app.innerHTML, /belongs to LiverPool/);

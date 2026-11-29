@@ -1174,3 +1174,13 @@
 .student-delete-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto; }
 .student-delete-btn { display: inline-flex; align-items: center; gap: 6px; }
 @media (max-width: 760px) { .dashboard .student-card-actions > .student-trash-btn { width: 42px; } }
+
+/* Logos in round frames (see logo-fit.js): round logos fill the circle,
+   square ones get room so their corners aren't cut off. */
+.login-logo-badge img,
+.link-page-photo.is-logo img,
+.cob-logo img { padding: 15%; box-sizing: border-box; object-fit: contain; }
+.login-logo-badge img[data-logo-shape="round"],
+.link-page-photo.is-logo img[data-logo-shape="round"],
+.cob-logo img[data-logo-shape="round"] { padding: 3%; }
+.sidebar-brand-mark.has-logo img[data-logo-shape="round"] { border-radius: 50%; }

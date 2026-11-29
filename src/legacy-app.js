@@ -2590,13 +2590,12 @@ export function initApp(config = {}) {
 
     function renderLogin() {
       const name = requestedCentre?.name || "JomNittaku";
-      const sport = requestedCentre?.sport && !/^other$/i.test(requestedCentre.sport) ? requestedCentre.sport : "";
       return loginScreen(`
           <div class="login-panel login-card">
             ${loginLogoBadge()}
             <div class="login-card-head">
               <h1>${escapeHtml(name)}</h1>
-              <p>${escapeHtml([sport, "Coach Training Reporting System"].filter(Boolean).join(" · "))}</p>
+              <p>Coach Training Report System</p>
             </div>
             <form class="login-form">
               <button class="google-btn" type="button" data-action="sign-in-google" ${isSigningIn ? "disabled" : ""}>

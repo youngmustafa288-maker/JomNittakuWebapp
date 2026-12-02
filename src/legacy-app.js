@@ -3561,7 +3561,7 @@ export function initApp(config = {}) {
       }
       return `<div class="studio-help-backdrop" data-action="studio-help"></div>
         <div class="studio-help-panel" role="dialog" aria-modal="true" aria-labelledby="studioHelpTitle">
-          <div class="studio-help-head"><h3 id="studioHelpTitle">How to use Certificate Design</h3><button type="button" class="studio-help-close" data-action="studio-help" aria-label="Close">×</button></div>
+          <div class="studio-help-head"><h3 id="studioHelpTitle">Tutorial videos</h3><button type="button" class="studio-help-close" data-action="studio-help" aria-label="Close">×</button></div>
           <p class="muted">Pick a guide to watch a short video, then try it step by step.</p>
           <div class="studio-help-list">${certificateGuides().map(id => {
             const tour = TOURS[id];
@@ -3924,8 +3924,10 @@ export function initApp(config = {}) {
               ].map((item, index) => {
                 const stepNumber = index + 1;
                 const klass = stepNumber < step ? "done" : stepNumber === step ? "active" : "";
-                const canNavigate = stepNumber <= step;
-                return `<button class="wizard-step ${klass} ${canNavigate ? "is-clickable" : ""}" type="button" data-action="wizard-go-step" data-step="${stepNumber}" ${canNavigate ? "" : "disabled"}>${item[0]}<strong>${item[1]}</strong></button>`;
+                // Any step whose earlier steps are filled in can be tapped,
+                // so going Back never means doing the steps again.
+                const canNavigate = stepNumber !== step && stepNumber <= wizardReachableStep(draft);
+                return `<button class="wizard-step ${klass} ${canNavigate ? "is-clickable" : ""}" type="button" data-action="wizard-go-step" data-step="${stepNumber}" ${stepNumber === step ? 'aria-current="step"' : ""}>${item[0]}<strong>${item[1]}</strong></button>`;
               }).join("")}
             </div>
 
@@ -3937,7 +3939,7 @@ export function initApp(config = {}) {
               <div class="split-grid">
                 <div class="field">
                   <label for="wizardDate">Date</label>
-                  <input id="wizardDate" class="text-input" type="date" value="${draft.date}">
+                  <input id="wizardDate" class="text-input" type="date" value="${escapeHtml(draft.date || "")}">
                 </div>
                 <div class="field">
                   <label for="wizardTime">Time</label>
@@ -3945,7 +3947,7 @@ export function initApp(config = {}) {
                 </div>
                 <div class="field">
                   <label for="wizardLessonNumber">Lesson Number</label>
-                  <input id="wizardLessonNumber" class="text-input" type="number" min="1" value="${draft.lessonNumber || ""}">
+                  <input id="wizardLessonNumber" class="text-input" type="number" min="1" value="${escapeHtml(draft.lessonNumber || "")}">
                 </div>
               </div>
             </div>
@@ -3954,19 +3956,19 @@ export function initApp(config = {}) {
               <div class="split-grid">
                 <div class="field">
                   <label for="wizardBeforeCoaching">Before Coaching – Skill Level</label>
-                  <textarea id="wizardBeforeCoaching" class="text-area" placeholder="One bullet point per line">${draft.summary.beforeCoaching || ""}</textarea>
+                  <textarea id="wizardBeforeCoaching" class="text-area" placeholder="One bullet point per line">${escapeHtml(draft.summary.beforeCoaching || "")}</textarea>
                 </div>
                 <div class="field">
                   <label for="wizardWhatTaught">What Was Taught Today</label>
-                  <textarea id="wizardWhatTaught" class="text-area" placeholder="One bullet point per line">${draft.summary.whatTaught || ""}</textarea>
+                  <textarea id="wizardWhatTaught" class="text-area" placeholder="One bullet point per line">${escapeHtml(draft.summary.whatTaught || "")}</textarea>
                 </div>
                 <div class="field">
                   <label for="wizardAfterTraining">After Training – Areas of Improvement</label>
-                  <textarea id="wizardAfterTraining" class="text-area" placeholder="One bullet point per line">${draft.summary.afterTraining || ""}</textarea>
+                  <textarea id="wizardAfterTraining" class="text-area" placeholder="One bullet point per line">${escapeHtml(draft.summary.afterTraining || "")}</textarea>
                 </div>
                 <div class="field">
                   <label for="wizardNextLesson">Next Recommended Lesson</label>
-                  <textarea id="wizardNextLesson" class="text-area" placeholder="One bullet point per line">${draft.summary.nextLesson || ""}</textarea>
+                  <textarea id="wizardNextLesson" class="text-area" placeholder="One bullet point per line">${escapeHtml(draft.summary.nextLesson || "")}</textarea>
                 </div>
               </div>
             </div>
@@ -3974,7 +3976,7 @@ export function initApp(config = {}) {
             <div class="wizard-panel ${step === 4 ? "active" : ""}">
               <div class="field">
                 <label for="wizardRemarks">Coach Remarks</label>
-                <textarea id="wizardRemarks" class="text-area" style="min-height:180px;">${draft.summary.remarks || ""}</textarea>
+                <textarea id="wizardRemarks" class="text-area" style="min-height:180px;">${escapeHtml(draft.summary.remarks || "")}</textarea>
               </div>
               <div class="notice" style="margin-top:14px;">
                 Student: ${selectedStudent ? selectedStudent.name : "-"}<br>
@@ -4607,6 +4609,8 @@ export function initApp(config = {}) {
         if (el.scrollTop || el.scrollLeft) savedScroll.set(scrollKey(el), [el.scrollTop, el.scrollLeft]);
       });
       const pageScroll = [window.scrollX, window.scrollY];
+      // Windows (modals, panels) already open before this redraw.
+      const openOverlays = new Set(samePage ? [...app.querySelectorAll(OVERLAY_SELECTOR)].map(overlaySignature) : []);
       const loginForm = app.querySelector(".login-form");
       const loginFormState = loginForm
         ? {
@@ -4663,6 +4667,7 @@ export function initApp(config = {}) {
         return;
       }
       app.innerHTML = publicCoach ? renderPublicCoachPage(publicCoach) : state.auth.role ? renderDashboard() : renderLogin();
+      markRedraw(app, samePage, openOverlays);
       if (publicCoach) return;
       attachEvents();
       if (savedScroll.size) app.querySelectorAll("*").forEach(el => {
@@ -4716,6 +4721,21 @@ export function initApp(config = {}) {
           }
         }
       }
+    }
+
+    // A redraw of the same page must look still: entrance animations
+    // ("slide in", "fade in") only play when something first appears.
+    // Windows that just opened still animate.
+    const OVERLAY_SELECTOR = '.modal-backdrop.open, [role="dialog"], [aria-modal="true"]';
+    function overlaySignature(element) {
+      return element.id || `${element.tagName}.${[...element.classList].filter(name => name !== "anim-fresh").sort().join(".")}`;
+    }
+    function markRedraw(app, samePage, openOverlays) {
+      app.classList.toggle("is-redraw", Boolean(samePage));
+      if (!samePage) return;
+      app.querySelectorAll(OVERLAY_SELECTOR).forEach(element => {
+        if (!openOverlays.has(overlaySignature(element))) element.classList.add("anim-fresh");
+      });
     }
 
     function fitCustomCertificateHeadingText() {
@@ -6129,10 +6149,29 @@ export function initApp(config = {}) {
       return changeWizardStep(Math.max(1, draft.step - 1));
     }
 
+    // The furthest step the coach can jump to: every step before it is filled in.
+    function wizardReachableStep(draft) {
+      if (!draft) return 1;
+      let reachable = 1;
+      if (draft.studentId) reachable = 2;
+      if (reachable === 2 && draft.date && draft.time && draft.lessonNumber) reachable = 4;
+      return Math.max(reachable, Number(draft.step) || 1);
+    }
+
     function goToWizardStep(targetStep) {
       const draft = state.reportDrafts[wizardDraftId];
       const nextStep = Number(targetStep);
-      if (!draft || !Number.isInteger(nextStep) || nextStep < 1 || nextStep > draft.step) return;
+      if (!draft || !Number.isInteger(nextStep) || nextStep < 1 || nextStep > 4 || nextStep === draft.step) return;
+      updateWizardDraftFromInputs({ schedule: false });
+      if (nextStep > 1 && !draft.studentId) {
+        alert("Select a student before continuing.");
+        return;
+      }
+      if (nextStep > 2 && (!draft.date || !draft.time || !draft.lessonNumber)) {
+        if (draft.step !== 2) changeWizardStep(2);
+        alert("Complete date, time and lesson number.");
+        return;
+      }
       return changeWizardStep(nextStep);
     }
 

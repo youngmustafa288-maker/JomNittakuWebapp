@@ -4243,6 +4243,10 @@ export function initApp(config = {}) {
               <div class="section-title"><h2>${isCoach ? "Add links for your QR" : "Centre Links"}</h2>${isCoach ? `<p>When parents scan the QR on a report, they see a page with these links.</p>` : ""}</div>
               ${isCoach ? `<button class="secondary-btn qr-preview-btn" type="button" data-action="preview-qr-page"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>How QR looks like</button>` : ""}
             </div>
+            ${isCoach ? `<div class="field qr-bio-field">
+              <label for="qrBio">Short bio <span class="muted">(shown on your QR page)</span></label>
+              <textarea id="qrBio" class="text-area" maxlength="300" rows="3" placeholder="e.g. Table tennis coach with 8 years of experience. Classes for kids and adults.">${escapeHtml(getCurrentCoach()?.bio || "")}</textarea>
+            </div>` : ""}
             ${isCoach ? `<div class="links-field-labels" aria-hidden="true"><span>Platform</span><span>Link</span></div>` : ""}
             <div class="centre-links-editor">
               ${links.map(link => `
@@ -5551,6 +5555,7 @@ export function initApp(config = {}) {
       if (action === "save-coach-profile") return saveCoachProfile();
       if (action === "add-centre-link") {
         if (state.auth.role === "coach") {
+          keepQrBioDraft();
           const coach = getCurrentCoach();
           coach.links = [...(coach.links || []), { id: crypto.randomUUID ? crypto.randomUUID() : `link-${Date.now()}`, title: "", url: "", icon: "↗", visible: true, order: (coach.links || []).length + 1 }];
         } else {
@@ -5561,6 +5566,7 @@ export function initApp(config = {}) {
       if (action === "delete-centre-link") {
         const linkId = event.currentTarget.dataset.linkId;
         if (state.auth.role === "coach") {
+          keepQrBioDraft();
           const coach = getCurrentCoach();
           coach.links = (coach.links || []).filter(link => link.id !== linkId);
         } else {
@@ -6554,6 +6560,13 @@ export function initApp(config = {}) {
       overlay.querySelector(".qr-preview-close")?.focus();
     }
 
+    // Keeps what the coach typed in the bio box when the card redraws.
+    function keepQrBioDraft() {
+      const input = document.getElementById("qrBio");
+      const coach = getCurrentCoach();
+      if (input && coach) coach.bio = input.value.trim().slice(0, 300);
+    }
+
     async function saveCentreProfileFromInputs() {
       const links = [...document.querySelectorAll(".centre-link-row")].map(row => ({
         id: row.dataset.linkId || `link-${Date.now()}-${Math.random()}`,
@@ -6562,6 +6575,7 @@ export function initApp(config = {}) {
       }));
       if (state.auth.role === "coach") {
         const coach = getCurrentCoach();
+        keepQrBioDraft();
         coach.links = links.map((link, index) => ({
           id: link.id,
           title: link.label,

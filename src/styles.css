@@ -3031,3 +3031,10 @@
     #app.is-redraw *:not(.anim-fresh, .anim-fresh *)::after { animation-delay: -60s !important; }
     .wizard-step:not(.is-clickable):not(.active) { cursor: default; }
     .wizard-step:not(.is-clickable):not(.active):not(.done) { opacity: .72; }
+
+    /* "Tutorial videos" button in Certificate Design: easy to spot */
+    .studio-help-btn { display: inline-flex !important; align-items: center; gap: 8px; background: #fff5f6 !important; border: 1.5px solid #c8102e !important; color: #c8102e !important; font-weight: 700 !important; }
+    .studio-help-btn:hover { background: #fde8eb !important; }
+    .studio-help-play { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: #c8102e; color: #fff; font-size: 10px; padding-left: 2px; animation: studio-help-pulse 2.2s ease-out infinite; }
+    @keyframes studio-help-pulse { 0% { box-shadow: 0 0 0 0 rgba(200,16,46,.45); } 70%, 100% { box-shadow: 0 0 0 9px rgba(200,16,46,0); } }
+    @media (prefers-reduced-motion: reduce) { .studio-help-play { animation: none; } }

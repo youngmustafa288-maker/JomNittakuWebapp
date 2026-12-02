@@ -3561,7 +3561,7 @@ export function initApp(config = {}) {
       }
       return `<div class="studio-help-backdrop" data-action="studio-help"></div>
         <div class="studio-help-panel" role="dialog" aria-modal="true" aria-labelledby="studioHelpTitle">
-          <div class="studio-help-head"><h3 id="studioHelpTitle">How to use Certificate Design</h3><button type="button" class="studio-help-close" data-action="studio-help" aria-label="Close">×</button></div>
+          <div class="studio-help-head"><h3 id="studioHelpTitle">Tutorial videos</h3><button type="button" class="studio-help-close" data-action="studio-help" aria-label="Close">×</button></div>
           <p class="muted">Pick a guide to watch a short video, then try it step by step.</p>
           <div class="studio-help-list">${certificateGuides().map(id => {
             const tour = TOURS[id];

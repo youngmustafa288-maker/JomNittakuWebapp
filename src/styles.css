@@ -2989,3 +2989,10 @@
     .password-eye:hover { background: #f1f4f9; color: #111827; }
     .password-eye:focus-visible { outline: 2px solid #c81e45; outline-offset: 1px; }
     .password-eye svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+    /* Terms and privacy */
+    .login-legal { margin: 4px 0 0; font-size: .82rem; color: #6b7280; text-align: center; line-height: 1.5; }
+    .login-legal a, .legal-gate a { color: #c8102e; font-weight: 600; }
+    .legal-agree { display: flex; gap: 10px; align-items: flex-start; font-size: .95rem; line-height: 1.45; cursor: pointer; text-align: left; }
+    .legal-agree input { width: 20px; height: 20px; margin-top: 1px; flex: none; accent-color: #c8102e; }
+    .legal-settings-card .profile-actions a { text-decoration: none; display: inline-flex; align-items: center; }

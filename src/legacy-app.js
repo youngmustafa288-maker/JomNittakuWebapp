@@ -301,6 +301,16 @@ export function initApp(config = {}) {
     // Admin and centre admin accounts are switched off for now: only coach
     // and dev accounts are used. Set to true to bring them back later.
     const ADMIN_ROLES_ENABLED = false;
+    // Terms and Privacy Policy version (see public/terms.html and
+    // public/privacy.html). Change it when the text changes in an important
+    // way: every coach is asked to agree again on their next visit.
+    const LEGAL_VERSION = "2026-12-02";
+    // True when the signed-in coach hasn't agreed to LEGAL_VERSION yet.
+    let legalNeedsAcceptance = false;
+    // True when they agreed to an older version (so the screen says "updated").
+    let legalAcceptedBefore = false;
+    let legalAcceptError = "";
+    let isAcceptingLegal = false;
     let requestedCentre = null;
     // True when requestedCentre came from the signed-in account, not the URL.
     let centreFromAccount = false;
@@ -2339,6 +2349,8 @@ export function initApp(config = {}) {
         requestedCentre = centreMembership.centres;
         centreFromAccount = true;
       }
+      legalNeedsAcceptance = state.auth.role === "coach" ? await coachNeedsLegalAcceptance(user.id) : false;
+      legalAcceptError = "";
       if (!state.auth.role) {
         await supabase.auth.signOut();
         loginError = authHomeCentre?.name && requestedCentre
@@ -2351,6 +2363,65 @@ export function initApp(config = {}) {
                 : `This account isn't part of ${requestedCentre.name} yet. New coaches can sign up with Google.`)
               : "This account isn't part of a centre yet. Open your centre's link and sign in with Google to join.";
       }
+    }
+
+    // Has this coach agreed to the current Terms and Privacy Policy?
+    // If the legal_acceptances table isn't set up yet, don't block anyone.
+    async function coachNeedsLegalAcceptance(userId) {
+      if (!supabase || !userId) return false;
+      try {
+        const { data, error } = await supabase.from("legal_acceptances")
+          .select("version").eq("user_id", userId);
+        if (error) { console.warn("Unable to check Terms agreement", error); return false; }
+        const versions = Array.isArray(data) ? data.map(row => row.version) : [];
+        legalAcceptedBefore = versions.length > 0;
+        return !versions.includes(LEGAL_VERSION);
+      } catch (error) {
+        console.warn("Unable to check Terms agreement", error);
+        return false;
+      }
+    }
+
+    async function acceptLegalTerms() {
+      if (!document.getElementById("legalAgree")?.checked) {
+        legalAcceptError = "Please tick the box to agree first.";
+        return render();
+      }
+      isAcceptingLegal = true;
+      legalAcceptError = "";
+      render();
+      try {
+        const { error } = await supabase.from("legal_acceptances")
+          .upsert({ user_id: state.auth.userId, version: LEGAL_VERSION }, { onConflict: "user_id,version", ignoreDuplicates: true });
+        if (error) throw error;
+        legalNeedsAcceptance = false;
+      } catch (error) {
+        legalAcceptError = error.message || "Couldn't save. Please try again.";
+      }
+      isAcceptingLegal = false;
+      render();
+    }
+
+    function legalLinks(className = "") {
+      return `<a class="${className}" href="/terms" target="_blank" rel="noopener">Terms and Conditions</a> and <a class="${className}" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>`;
+    }
+
+    function renderLegalGate() {
+      const updated = legalAcceptedBefore ? "We've updated our" : "Before you start, please read our";
+      return loginScreen(`
+          <div class="login-panel login-card legal-gate">
+            ${loginLogoBadge()}
+            <div class="login-card-head">
+              <h1>Terms and privacy</h1>
+              <p>${updated} ${legalLinks()}.</p>
+            </div>
+            <div class="login-form">
+              <label class="legal-agree" for="legalAgree"><input id="legalAgree" type="checkbox"> <span>I have read and agree to the Terms and Conditions and Privacy Policy.</span></label>
+              ${legalAcceptError ? `<p class="form-error" role="alert">${escapeHtml(legalAcceptError)}</p>` : ""}
+              <button class="primary-btn" type="button" data-action="legal-accept" ${isAcceptingLegal ? "disabled" : ""}>${isAcceptingLegal ? "Saving..." : "Agree and continue"}</button>
+              <button class="ghost-btn" type="button" data-action="logout">Sign out</button>
+            </div>
+          </div>`);
     }
 
     // A brand-new Google account joins the centre whose link it opened, as a
@@ -2618,6 +2689,7 @@ export function initApp(config = {}) {
               </div>
               ${loginError ? `<p class="form-error" role="alert">${escapeHtml(loginError)}</p>` : ""}
               <button class="primary-btn" type="submit" ${isSigningIn ? "disabled" : ""}>${isSigningIn ? "Signing in..." : "Sign in"}</button>
+              <p class="login-legal">By continuing, you agree to our ${legalLinks()}.</p>
             </form>
           </div>`);
     }
@@ -4031,6 +4103,10 @@ export function initApp(config = {}) {
               <button class="primary-btn" type="button" data-action="save-centre-profile">Save</button>
             </div>
           </div>
+          ${isCoach ? `<div class="profile-card centre-settings-card legal-settings-card" style="margin-top:16px;">
+            <div class="section-title"><h2>Terms and privacy</h2><p>How the app works and how we look after your data.</p></div>
+            <div class="profile-actions"><a class="secondary-btn" href="/terms" target="_blank" rel="noopener">Terms and Conditions</a><a class="secondary-btn" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></div>
+          </div>` : ""}
         </section>
       `;
     }
@@ -4347,6 +4423,11 @@ export function initApp(config = {}) {
         && ["centre_admin", "coach"].includes(state.auth.role);
       if (requestedCentre && !isMatchingCentreSession) {
         app.innerHTML = state.auth.userId && state.auth.role ? renderWrongCentre() : renderLogin();
+        attachEvents();
+        return;
+      }
+      if (state.auth.role === "coach" && legalNeedsAcceptance && !publicCoach && (isMatchingCentreSession || !requestedCentre)) {
+        app.innerHTML = renderLegalGate();
         attachEvents();
         return;
       }
@@ -5189,6 +5270,7 @@ export function initApp(config = {}) {
       })();
       if (action === "sign-in") return signIn();
       if (action === "logout") return logout();
+      if (action === "legal-accept") return acceptLegalTerms();
       if (action === "toggle-avatar-menu") {
         state.ui.avatarMenuOpen = !state.ui.avatarMenuOpen;
         persist();

@@ -5,7 +5,7 @@ export function renderStudio({layout, view, filter, preview, zoom, tool, renderM
  const shown = cards.filter(t=>filter==='mine' ? t.custom : !t.custom);
  return `<section class="page certificate-design-page studio-page active studio-simple ${preview?'studio-preview-mode':''}" aria-label="${isDemo?'Certificate design preview':'Certificate design'}">
  <div class="studio-heading"><h2>Certificate Design</h2><div class="studio-heading-actions">${view==='templates'
- ? `<button class="primary-btn studio-btn" data-action="studio-upload-background">${icon('upload')}Upload design</button>`
+ ? `<button class="studio-btn studio-outline studio-help-btn" data-action="studio-help" aria-label="How to use Certificate Design">? How to</button><button class="primary-btn studio-btn" data-action="studio-upload-background">${icon('upload')}Upload design</button>`
  : `<button class="studio-btn studio-outline" data-action="studio-preview">${icon('eye')}${preview?'Edit':'Preview'}</button><button class="primary-btn studio-btn" data-action="studio-save">Save</button>`}</div></div>
  ${view==='templates'?`
  <div class="studio-tabs"><div role="group" aria-label="Design collection"><button class="${filter!=='mine'?'active':''}" data-studio-filter="ready">Templates</button><button class="${filter==='mine'?'active':''}" data-studio-filter="mine">My designs</button></div></div>

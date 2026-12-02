@@ -2999,3 +2999,19 @@
     .qr-bio-field { margin: 4px 0 16px; }
     .qr-bio-field label .muted { font-weight: 400; }
     .qr-bio-field .text-area { min-height: 84px; resize: vertical; }
+
+    /* Certificate Design "How to" panel */
+    .studio-help-backdrop { position: fixed; inset: 0; background: rgba(15,23,42,.35); z-index: 60; }
+    .studio-help-panel { position: fixed; z-index: 61; top: 50%; left: 50%; transform: translate(-50%,-50%); width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; background: #fff; border-radius: 16px; padding: 20px; box-shadow: 0 20px 50px rgba(15,23,42,.25); text-align: left; }
+    .studio-help-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .studio-help-head h3 { margin: 0; font-size: 1.15rem; }
+    .studio-help-close { border: 0; background: none; font-size: 1.6rem; line-height: 1; cursor: pointer; color: #6b7280; padding: 4px 8px; }
+    .studio-help-list { display: grid; gap: 10px; margin: 14px 0; }
+    .studio-help-item { display: grid; gap: 2px; text-align: left; border: 1px solid #e5e7eb; border-radius: 12px; padding: 12px 14px; background: #fff; cursor: pointer; font: inherit; color: inherit; }
+    .studio-help-item:hover, .studio-help-item:focus-visible { border-color: #c8102e; background: #fff5f6; }
+    .studio-help-item span { color: #4b5563; font-size: .92rem; }
+    .studio-help-item small { color: #9ca3af; }
+    .studio-help-tips { margin: 0; font-size: .88rem; color: #4b5563; line-height: 1.5; }
+    .certificate-image-toolbar { display: flex; align-items: center; gap: 12px; }
+    .certificate-image-toolbar .toolbar-image-name { font-weight: 600; color: #374151; }
+    .certificate-image-toolbar .toolbar-replace-image { min-height: 36px; padding: 0 14px; }

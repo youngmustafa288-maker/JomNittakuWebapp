@@ -399,6 +399,20 @@ export function initApp(config = {}) {
     let firstReportTourInstance = null;
     // Counted so the tours know when a design or profile has been saved.
     let designSaveCount = 0;
+    let pictureUploadCount = 0;
+    // What the certificate guides need to know about the editor.
+    function certificateTourContext() {
+      const layout = state.auth.role === "coach" && getCurrentCoach() ? getReportLayout(getCurrentCoach()) : null;
+      const layers = layout?.layers || [];
+      const selected = layers.find(layer => layer.id === selectedReportOverlay);
+      return {
+        tool: certificateEditorTool,
+        textBoxCount: layers.filter(layer => String(layer.id).startsWith("custom-") && String(layer.type || "").includes("text")).length,
+        designCount: (layout?.designs || []).length,
+        imageSelected: !!selected && ["image", "photo"].includes(selected.type) && selected.id !== "qr",
+        pictureUploads: pictureUploadCount
+      };
+    }
     let profileSaveCount = 0;
     const getFirstReportTour = () => firstReportTourInstance || (firstReportTourInstance = createGuidedTour({
       getContext: () => {
@@ -414,6 +428,7 @@ export function initApp(config = {}) {
           studioView,
           avatarMenuOpen: !!state.ui.avatarMenuOpen,
           designSaves: designSaveCount,
+          ...certificateTourContext(),
           profileSaves: profileSaveCount,
           studentModalStep: onboardingModal?.type === "student" ? Number(onboardingModal.step) || 1 : 0,
           reportCount: coach ? state.reports.filter(report => report.coachId === coach.id).length : 0
@@ -660,9 +675,11 @@ export function initApp(config = {}) {
     async function uploadStudioPicture(file) {
       const source=await studioUpload(file);const coach=getCurrentCoach();const layout=getReportLayout(coach);
       addCertificateUpload(layout,source,file.name);
-      if (studioPictureTarget) {const layer=layout.layers.find(l=>l.id===studioPictureTarget);Object.assign(layer,{source,visible:true,objectFit:'cover'});selectedReportOverlay=layer.id;studioPictureTarget='';}
-      else addStudioPicture(layout,source,file.name);
-      coach.reportLayout=layout;if(await saveReportLayout(coach)) studioToast('Photo added');
+      let replaced=false;
+      if (studioPictureTarget) {const layer=layout.layers.find(l=>l.id===studioPictureTarget);if(layer){Object.assign(layer,{source,visible:true,objectFit:layer.type==='photo'?'cover':'contain'});if(typeof layer.textOverride==='string')delete layer.textOverride;selectedReportOverlay=layer.id;replaced=true;}studioPictureTarget='';}
+      if(!replaced) addStudioPicture(layout,source,file.name);
+      pictureUploadCount++;
+      coach.reportLayout=layout;if(await saveReportLayout(coach)) studioToast(replaced?'Image replaced':'Photo added');
     }
     // Delete one of the coach's own saved designs (never a built-in template).
     // If it is the design in use, the coach goes back to the template it was
@@ -711,6 +728,10 @@ export function initApp(config = {}) {
         if(action==='studio-gallery'){studioView='templates';studioPreview=false;return render();}
         if(action==='studio-editor'){studioView='editor';return render();}
         if(action==='studio-help'){studioHelpOpen=!studioHelpOpen;return render();}
+        if(action==='studio-replace-image'){
+          if(!selectedReportOverlay||selectedReportOverlay==='qr')return studioToast('Click a picture on the certificate first.');
+          studioPictureTarget=selectedReportOverlay;return document.getElementById('studioPictureUpload')?.click();
+        }
         if(action==='studio-preview'){studioPreview=!studioPreview;return render();}
         if(action==='studio-demo-nav')return studioToast('This preview focuses on Certificate Design. Choose a template to get started.');
         if(action==='studio-upload-background')return document.getElementById('studioBackgroundUpload')?.click();
@@ -3304,8 +3325,8 @@ export function initApp(config = {}) {
     }
 
     function renderTutorialsPage() {
-      const icons = { report: "reports", students: "students", certificate: "certificate-design", profile: "coaches" };
-      const order = ["report", "students", "certificate", "profile"];
+      const icons = { report: "reports", students: "students", certificate: "certificate-design", profile: "coaches", "cert-add-text": "certificate-design", "cert-change-words": "certificate-design", "cert-replace-logo": "certificate-design", "cert-upload-design": "certificate-design" };
+      const order = ["report", "students", "certificate", ...certificateGuides(), "profile"];
       return `
         <section class="page ${state.ui.page === "tutorials" ? "active" : ""}">
           <div class="section-title tutorials-head"><h2>Tutorials</h2><p>Pick a guide. A pointer shows you where to click, one step at a time. You do the real thing as you go.</p></div>
@@ -3514,8 +3535,24 @@ export function initApp(config = {}) {
         renderPanel:()=>renderCertificateToolPanel(coach),
         renderToolbar:()=>renderReportLayoutToolbar(coach),
         renderCanvas:()=>renderReportTemplate(getCertificateDesignPreviewReport(coach), getReportLayout(coach))
-      });
-      return renderStudio({layout:getReportLayout(coach),view:"templates",filter:studioFilter,preview:false,zoom:studioZoom,tool:certificateEditorTool,isDemo:isCertificatePreview,escape:escapeHtml,renderMini:renderStudioMini});
+      }).replace(/<\/section>\s*$/, `${renderStudioHelp()}</section>`);
+      return renderStudio({layout:getReportLayout(coach),view:"templates",filter:studioFilter,preview:false,zoom:studioZoom,tool:certificateEditorTool,isDemo:isCertificatePreview,escape:escapeHtml,renderMini:renderStudioMini}).replace(/<\/section>\s*$/, `${renderStudioHelp()}</section>`);
+    }
+
+    // "How to" panel in Certificate Design: short guides with a pointer.
+    function certificateGuides() { return ["cert-add-text", "cert-change-words", "cert-replace-logo", "cert-upload-design"]; }
+    function renderStudioHelp() {
+      if (!studioHelpOpen) return "";
+      return `<div class="studio-help-backdrop" data-action="studio-help"></div>
+        <div class="studio-help-panel" role="dialog" aria-modal="true" aria-labelledby="studioHelpTitle">
+          <div class="studio-help-head"><h3 id="studioHelpTitle">How to use Certificate Design</h3><button type="button" class="studio-help-close" data-action="studio-help" aria-label="Close">×</button></div>
+          <p class="muted">Pick a guide. A pointer shows you where to click, one step at a time.</p>
+          <div class="studio-help-list">${certificateGuides().map(id => {
+            const tour = TOURS[id];
+            return `<button type="button" class="studio-help-item" data-action="start-tour" data-tour="${id}"><strong>${escapeHtml(tour.title)}</strong><span>${escapeHtml(tour.description)}</span><small>About ${tour.minutes} min</small></button>`;
+          }).join("")}</div>
+          <p class="studio-help-tips"><strong>Quick tips:</strong> double-click words to edit them · drag to move · pull a corner to resize · click Save when you're done.</p>
+        </div>`;
     }
 
     function renderCertificateToolStrip() {
@@ -5303,7 +5340,12 @@ export function initApp(config = {}) {
       if(action==="simple-delete-layer")return deleteCertificateEditorLayer();
       if (action?.startsWith("studio-")) return handleStudioAction(action, event.currentTarget);
       if (action === "first-report-tour") return startFirstReportTour();
-      if (action === "start-tour") { getFirstReportTour().start(event.currentTarget.dataset.tour); return; }
+      if (action === "start-tour") {
+        studioHelpOpen = false;
+        getFirstReportTour().start(event.currentTarget.dataset.tour);
+        render();
+        return;
+      }
       if (action === "reload-page") return window.location.reload();
       if (action === "setup-open") return getCoachOnboarding().openAt(event.currentTarget.dataset.step || "profile");
       if (action === "setup-dismiss") {

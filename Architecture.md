@@ -194,6 +194,8 @@ The browser keeps a `driveDataMode` for the signed-in coach:
 
 Certificate Design (studio) lets coaches pick Classic, Performance or Heritage, move and resize every layer, edit headings, and upload images. The design is saved to `Settings/certificate-design.json` in Drive.
 
+Help inside Certificate Design: the **? How to** button (gallery and editor) opens four pointer guides — Add a text box, Change the words, Replace the logo, Upload your own design. They are tours in `src/first-report-tour.js` (`cert-*` ids) and also appear on the Tutorials page. Selecting a picture on the certificate shows a **Replace image** button in the toolbar.
+
 ## 10. Deploying a change
 
 1. **Frontend:** merge to `main`; Vercel builds and deploys.

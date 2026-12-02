@@ -457,6 +457,26 @@ async function readDriveDesign(accessToken: string, settingsId: string) {
   return design && typeof design === "object" && !Array.isArray(design) ? design : null;
 }
 
+// The coach's private profile details (phone) kept in their Drive.
+async function readDriveProfile(accessToken: string, settingsId: string) {
+  const [file] = await findDataFile(accessToken, settingsId, "profile");
+  if (!file) return null;
+  const profile = JSON.parse(await readDriveText(accessToken, String(file.id), 64 * 1024));
+  return profile && typeof profile === "object" && !Array.isArray(profile) ? profile as Record<string, unknown> : null;
+}
+
+async function saveDriveProfile(accessToken: string, settingsId: string, profile: Record<string, unknown>) {
+  const clean = { phone: cleanText(profile.phone, 60), updatedAt: new Date().toISOString() };
+  const [existing] = await findDataFile(accessToken, settingsId, "profile");
+  await saveDriveMedia(accessToken, existing ? String(existing.id) : null, {
+    name: "my-profile.json",
+    parents: [settingsId],
+    mimeType: "application/json",
+    appProperties: { [DATA_KIND_PROPERTY]: "profile" },
+  }, new TextEncoder().encode(JSON.stringify(clean)), "application/json");
+  return clean;
+}
+
 async function saveDriveDesign(accessToken: string, settingsId: string, design: Record<string, unknown>) {
   const text = JSON.stringify(design);
   if (new TextEncoder().encode(text).length > MAX_DESIGN_BYTES) throw new Error("Certificate design is too large");
@@ -546,12 +566,12 @@ async function coachDriveAccess(centreId: string, coachId: string) {
 async function legacyDataPending(coachId: string) {
   const [{ count, error: studentError }, { data: coach, error: coachError }] = await Promise.all([
     admin.from("students").select("id", { count: "exact", head: true }).eq("coach_id", coachId),
-    admin.from("coaches").select("report_layout").eq("id", coachId).maybeSingle(),
+    admin.from("coaches").select("report_layout,phone,photo").eq("id", coachId).maybeSingle(),
   ]);
   if (studentError || coachError) return false;
   const layout = coach?.report_layout;
   const hasLayout = layout && typeof layout === "object" && !Array.isArray(layout) && Object.keys(layout).length > 0;
-  if ((count || 0) > 0 || hasLayout) return true;
+  if ((count || 0) > 0 || hasLayout || String(coach?.phone || "").trim() || legacyImagePath(coach?.photo)) return true;
   try {
     return (await listLegacyImages("certificate", coachId)).length > 0;
   } catch {
@@ -579,15 +599,17 @@ async function handleCoachDataAction(action: string, body: Record<string, unknow
     const folders = await coachDataFolders(accessToken, rootId);
 
     if (action === "data-load") {
-      const [students, design, pending, backup] = await Promise.all([
+      const [students, design, profile, pending, backup] = await Promise.all([
         listDriveStudents(accessToken, folders.studentsId),
         readDriveDesign(accessToken, folders.settingsId).catch(() => null),
+        readDriveProfile(accessToken, folders.settingsId).catch(() => null),
         legacyDataPending(user.id),
         lastBackup(accessToken, rootId).catch(() => ({ lastAt: "" })),
       ]);
       return json({
         students: await Promise.all(students.map(studentForApp)),
         design,
+        profile: profile ? { phone: String(profile.phone || "") } : null,
         migration_pending: pending,
         last_backup_at: backup.lastAt,
         folder_url: access.folderUrl,
@@ -608,9 +630,18 @@ async function handleCoachDataAction(action: string, body: Record<string, unknow
       if (!match) return json({ error: "Choose a PNG, JPG, WebP or GIF image" }, 400);
       if (match[2].length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 4) return json({ error: "Images must be 5 MB or smaller" }, 413);
       const bytes = Uint8Array.from(atob(match[2]), character => character.charCodeAt(0));
-      const kind = ["student", "certificate"].includes(String(body.kind)) ? String(body.kind) : "image";
+      const kind = ["student", "certificate", "coach"].includes(String(body.kind)) ? String(body.kind) : "image";
       const fileId = await saveDriveImage(accessToken, folders.imagesId, bytes, match[1], `${kind}-${String(body.name || "").slice(0, 60)}`);
       return json({ url: await mediaUrl(user.id, fileId), file_id: fileId });
+    }
+
+    if (action === "profile-save") {
+      const profile = body.profile;
+      if (!profile || typeof profile !== "object" || Array.isArray(profile)) return json({ error: "Invalid profile" }, 400);
+      const saved = await saveDriveProfile(accessToken, folders.settingsId, profile as Record<string, unknown>);
+      // The phone number now lives in Drive; clear any old copy in the database.
+      await admin.from("coaches").update({ phone: "" }).eq("id", user.id);
+      return json({ profile: { phone: saved.phone } });
     }
 
     if (action === "design-save") {
@@ -651,7 +682,25 @@ async function handleCoachDataAction(action: string, body: Record<string, unknow
         return json({ done: false, moved_students: legacyStudents.length });
       }
 
-      // Step 2: certificate design and its images.
+      // Step 2: the coach's own phone number and photo.
+      const { data: coachRow } = await admin.from("coaches").select("phone,photo").eq("id", user.id).maybeSingle();
+      const oldPhone = String(coachRow?.phone || "").trim();
+      if (oldPhone) {
+        const driveProfile = await readDriveProfile(accessToken, folders.settingsId).catch(() => null);
+        if (!String(driveProfile?.phone || "").trim()) await saveDriveProfile(accessToken, folders.settingsId, { phone: oldPhone });
+        await admin.from("coaches").update({ phone: "" }).eq("id", user.id);
+      }
+      const coachPhotoPath = legacyImagePath(coachRow?.photo);
+      if (coachPhotoPath) {
+        const copied = await copyLegacyImage(accessToken, folders.imagesId, user.id, coachPhotoPath).catch(() => "");
+        if (copied) {
+          await admin.from("coaches").update({ photo: copied }).eq("id", user.id);
+          const oldCoachPhotos = await listLegacyImages("coach", user.id).catch(() => []);
+          if (oldCoachPhotos.length) await admin.storage.from(LEGACY_IMAGE_BUCKET).remove(oldCoachPhotos);
+        }
+      }
+
+      // Step 3: certificate design and its images.
       const imagePaths = await listLegacyImages("certificate", user.id);
       const mapping = new Map<string, string>();
       const copiedPaths: string[] = [];
@@ -694,9 +743,10 @@ async function handleCoachDataAction(action: string, body: Record<string, unknow
         return json({ skipped: true, last_backup_at: lastAt });
       }
       const { recordsId } = await getReportFolders(accessToken, rootId);
-      const [students, design, reports, images] = await Promise.all([
+      const [students, design, profile, reports, images] = await Promise.all([
         listDriveStudents(accessToken, folders.studentsId),
         readDriveDesign(accessToken, folders.settingsId).catch(() => null),
+        readDriveProfile(accessToken, folders.settingsId).catch(() => null),
         listReportRecords(accessToken, recordsId).catch(() => []),
         findDataFile(accessToken, folders.imagesId, "image").catch(() => []),
       ]);
@@ -705,7 +755,7 @@ async function handleCoachDataAction(action: string, body: Record<string, unknow
         app: "JomNittaku",
         backupVersion: 1,
         createdAt: now.toISOString(),
-        coach: { id: user.id, email: user.email || "" },
+        coach: { id: user.id, email: user.email || "", phone: String(profile?.phone || "") },
         centreId,
         students,
         certificateDesign: design,
@@ -1082,7 +1132,7 @@ export async function handleDriveRequest(request: Request) {
   try { verifiedRole = await membershipRole(centreId, user.id); }
   catch { return json({ error: "Unable to verify coach membership" }, 500); }
   if (verifiedRole !== "coach") return json({ error: "Active coach membership required" }, 403);
-  if (["data-load", "student-save", "image-upload", "design-save", "data-migrate", "backup-run"].includes(action)) {
+  if (["data-load", "student-save", "image-upload", "design-save", "profile-save", "data-migrate", "backup-run"].includes(action)) {
     return handleCoachDataAction(action, body, centreId, user);
   }
   if (action === "disconnect") {

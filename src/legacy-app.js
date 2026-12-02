@@ -235,6 +235,8 @@ export function initApp(config = {}) {
     let driveDataInfo = { lastBackupAt: "", folderUrl: "" };
     let driveDesignLayout = null;
     let driveDesignOwner = "";
+    // The coach's phone number, kept in their Drive.
+    let driveProfile = null;
     let driveMigrationRunning = false;
     // Moving old data runs at most once per sign-in, so an error can't loop.
     let driveMigrationTried = false;
@@ -842,8 +844,10 @@ export function initApp(config = {}) {
 
     function normalizeCoach(coach) {
       const photo = coach.photo || coach.photo_url || coach.photoUrl || coach.image_url || "";
+      const phoneFromDrive = driveDataMode === "drive" && driveProfile && coach.id && coach.id === driveDesignOwner;
       return {
         ...coach,
+        ...(phoneFromDrive ? { phone: driveProfile.phone || "" } : {}),
         centreId: coach.centreId ?? coach.centre_id ?? "",
         centreContact: coach.centreContact ?? coach.centre_contact ?? "",
         branchAddress: coach.branchAddress || coach.branch_address || coach.branch || "",
@@ -1615,6 +1619,7 @@ export function initApp(config = {}) {
       driveDataInfo = { lastBackupAt: "", folderUrl: "" };
       driveDesignLayout = null;
       driveDesignOwner = "";
+      driveProfile = null;
       driveMigrationTried = false;
       driveBackupStarted = false;
     }
@@ -1646,6 +1651,7 @@ export function initApp(config = {}) {
           list = [...list, ...(Array.isArray(data) ? data.filter(student => !inDrive.has(student.id)) : [])];
         }
         setStudentsFromList(list);
+        driveProfile = result.profile && typeof result.profile === "object" ? { phone: String(result.profile.phone || "") } : { phone: "" };
         applyDriveDesign(result.design || null);
         if (result.migration_pending) runDriveDataMigration();
         else maybeRunDriveBackup();
@@ -1663,8 +1669,9 @@ export function initApp(config = {}) {
     function applyDriveDesign(design) {
       driveDesignOwner = state.auth.userId || "";
       driveDesignLayout = design && typeof design === "object" ? structuredClone(design) : null;
-      if (!driveDesignLayout) return;
       const coach = state.coaches.find(item => item.id === driveDesignOwner);
+      if (coach && driveProfile) coach.phone = driveProfile.phone || "";
+      if (!driveDesignLayout) return;
       if (coach) coach.reportLayout = normalizeReportLayout(structuredClone(driveDesignLayout));
     }
 
@@ -6664,7 +6671,7 @@ export function initApp(config = {}) {
         reader.readAsDataURL(blob);
       });
       if (file.type === "image/gif") return readAsDataUrl(file);
-      const maxSide = kind === "student" ? 1000 : 2000;
+      const maxSide = kind === "student" || kind === "coach" ? 1000 : 2000;
       try {
         const bitmap = await createImageBitmap(file);
         const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
@@ -6675,7 +6682,7 @@ export function initApp(config = {}) {
         canvas.height = Math.max(1, Math.round(bitmap.height * scale));
         canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         bitmap.close?.();
-        const type = kind === "student" || file.type === "image/jpeg" ? "image/jpeg" : "image/png";
+        const type = kind === "student" || kind === "coach" || file.type === "image/jpeg" ? "image/jpeg" : "image/png";
         const blob = await new Promise(resolve => canvas.toBlob(resolve, type, 0.86));
         return readAsDataUrl(blob || file);
       } catch {
@@ -6688,7 +6695,7 @@ export function initApp(config = {}) {
       if (!supabase) throw new Error("Supabase is not configured.");
       if (!file.type.startsWith("image/")) throw new Error("Choose an image file.");
       if (file.size > 5 * 1024 * 1024) throw new Error("Images must be 5 MB or smaller.");
-      if (["student", "certificate"].includes(kind) && state.auth.role === "coach" && driveDataMode !== "legacy") {
+      if (["student", "certificate", "coach"].includes(kind) && state.auth.role === "coach" && driveDataMode !== "legacy") {
         if (driveDataMode === "needs-drive" && kind === "student") throw new Error("Connect your Google Drive first (in Settings). Student photos are saved in your own Drive.");
         if (driveDataMode !== "needs-drive") {
           try {
@@ -7002,11 +7009,11 @@ export function initApp(config = {}) {
       if (driveDataMode === "legacy" || driveDataMode === "unknown") return "";
       if (driveDataMode === "needs-drive") {
         return `<div class="profile-card centre-settings-card drive-data-card" style="margin-top:16px;">
-          <div class="section-title"><h2>My data and backups</h2><p>Your students, photos and certificate designs are saved in your own Google Drive. Connect Google Drive above to start.</p></div>
+          <div class="section-title"><h2>My data and backups</h2><p>Your students, photos, phone number and certificate designs are saved in your own Google Drive. Connect Google Drive above to start.</p></div>
         </div>`;
       }
       return `<div class="profile-card centre-settings-card drive-data-card" style="margin-top:16px;">
-        <div class="section-title"><h2>My data and backups</h2><p>Your students, photos and certificate designs are saved in your own Google Drive. A backup is made there automatically once a day.</p></div>
+        <div class="section-title"><h2>My data and backups</h2><p>Your students, photos, phone number and certificate designs are saved in your own Google Drive. A backup is made there automatically once a day.</p></div>
         ${driveMigrationRunning ? `<p class="report-drive-notice" role="status">Moving your students to your Google Drive…</p>` : ""}
         ${driveDataError ? `<p class="report-drive-notice is-error" role="alert">${escapeHtml(driveDataError)}</p>` : ""}
         <p class="muted drive-backup-time">Last backup: <strong>${escapeHtml(isBackingUp ? "Backing up…" : formatBackupTime(driveDataInfo.lastBackupAt))}</strong></p>
@@ -7082,6 +7089,11 @@ export function initApp(config = {}) {
       if (designInDrive) {
         const layout = coach.reportLayout || DEFAULT_REPORT_LAYOUT;
         if (JSON.stringify(layout) !== JSON.stringify(driveDesignLayout)) await saveDriveDesign(layout);
+        const phone = String(coach.phone || "").trim();
+        if (phone !== (driveProfile?.phone || "")) {
+          const result = await invokePrivileged("google-drive-oauth", { action: "profile-save", centre_id: state.auth.centreId, profile: { phone } });
+          driveProfile = { phone: String(result?.profile?.phone ?? phone) };
+        }
       }
       const { data, error } = await supabase
         .from("coaches")
@@ -7091,7 +7103,7 @@ export function initApp(config = {}) {
           centre_contact: coach.centreContact || "",
           branch_address: coach.branchAddress || "",
           email: coach.email || "",
-          phone: coach.phone || "",
+          phone: designInDrive ? "" : coach.phone || "",
           slug: coach.slug,
           bio: coach.bio || "",
           photo: coach.photo || "",

@@ -257,3 +257,22 @@ test('reports for a student kept in Drive can be saved and listed; unknown stude
   assert.deepEqual(list.body.records.map(r => r.id), ['draft-abc']);
   assert.equal(list.body.warnings.length, 0);
 });
+
+test("the coach's phone and photo move to Drive; the database keeps only a link to the photo", async () => {
+  const f = fixture();
+  f.tables.coaches[0].phone = '012-3456789';
+  f.tables.coaches[0].photo = publicUrl(`coach/${coachId}-5.jpg`);
+  f.storage.set(`coach/${coachId}-5.jpg`, 'face');
+  assert.equal((await f.request({ action: 'data-load' })).body.migration_pending, true);
+  let result;
+  do { result = await f.request({ action: 'data-migrate' }); } while (!result.body.done);
+  assert.equal(f.tables.coaches[0].phone, '');
+  assert.match(f.tables.coaches[0].photo, /drive-media/);
+  assert.equal(f.storage.size, 0);
+  const loaded = await f.request({ action: 'data-load' });
+  assert.equal(loaded.body.profile.phone, '012-3456789');
+  assert.equal(loaded.body.migration_pending, false);
+  const saved = await f.request({ action: 'profile-save', profile: { phone: '019-1111111' } });
+  assert.equal(saved.body.profile.phone, '019-1111111');
+  assert.equal((await f.request({ action: 'data-load' })).body.profile.phone, '019-1111111');
+});

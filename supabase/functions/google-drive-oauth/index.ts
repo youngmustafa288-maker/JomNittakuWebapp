@@ -3,7 +3,7 @@ import { normalizeCertificateDesign } from "../_shared/certificate-design.js";
 
 const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 // Exposed on every response so a deployed coach-aware function is identifiable.
-const DRIVE_API_VERSION = "coach-v4-hybrid-drafts";
+const DRIVE_API_VERSION = "coach-v5-drive-data";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -278,6 +278,509 @@ async function driveAccountEmail(accessToken: string) {
   return String(profile.email).trim().toLowerCase();
 }
 
+// ---------- Coach data kept in the coach's own Google Drive ----------
+// Students, their photos, the certificate design and its images live in the
+// coach's Drive folder. The database keeps only accounts and centres.
+const DATA_KIND_PROPERTY = "dsmKind";
+const STUDENT_ID_PROPERTY = "dsmStudentId";
+const SOURCE_PATH_PROPERTY = "dsmSourcePath";
+const STUDENT_FOLDER = "Students";
+const IMAGE_FOLDER = "Images";
+const SETTINGS_FOLDER = "Settings";
+const BACKUP_FOLDER = "Backups";
+const DESIGN_FILE_NAME = "certificate-design.json";
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_DESIGN_BYTES = 2 * 1024 * 1024;
+const BACKUPS_TO_KEEP = 30;
+const BACKUP_INTERVAL_MS = 20 * 60 * 60 * 1000;
+const LEGACY_IMAGE_BUCKET = "profile-images";
+const MIGRATE_STUDENTS_PER_CALL = 10;
+const STUDENT_STATUSES = ["Active", "Inactive", "Deleted"];
+
+function base64Url(bytes: Uint8Array) {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+// Image links are signed so only links minted here open a coach's Drive file.
+// The drive-media function checks the same signature.
+async function mediaSignature(coachId: string, fileId: string) {
+  const secret = Deno.env.get("DRIVE_TOKEN_ENCRYPTION_KEY") || "";
+  if (!secret) throw new Error("Drive OAuth is not configured");
+  const keyBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`drive-media|${secret}`)));
+  const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${coachId}.${fileId}`)));
+  return base64Url(signature).slice(0, 32);
+}
+
+async function mediaUrl(coachId: string, fileId: string) {
+  const base = String(Deno.env.get("SUPABASE_URL") || "").replace(/\/+$/, "");
+  const params = new URLSearchParams({ c: coachId, f: fileId, s: await mediaSignature(coachId, fileId) });
+  return `${base}/functions/v1/drive-media?${params}`;
+}
+
+// Returns the Drive file id when the link is one of this coach's image links.
+async function mediaFileId(value: unknown, coachId: string) {
+  if (typeof value !== "string" || !value.includes("/functions/v1/drive-media?")) return "";
+  try {
+    const url = new URL(value);
+    const fileId = url.searchParams.get("f") || "";
+    if (url.searchParams.get("c") !== coachId || !/^[A-Za-z0-9_-]{10,200}$/.test(fileId)) return "";
+    return url.searchParams.get("s") === await mediaSignature(coachId, fileId) ? fileId : "";
+  } catch {
+    return "";
+  }
+}
+
+function cleanText(value: unknown, max: number) {
+  return String(value ?? "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, max);
+}
+
+async function normalizeStudentRecord(value: unknown, coachId: string) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid student");
+  const source = value as Record<string, unknown>;
+  const id = String(source.id || "");
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(id)) throw new Error("Invalid student identifier");
+  const name = cleanText(source.name, 120);
+  if (!name) throw new Error("Student name is required");
+  const status = STUDENT_STATUSES.includes(String(source.status)) ? String(source.status) : "Active";
+  const photoValue = String(source.photo || "");
+  const photoFile = await mediaFileId(photoValue, coachId);
+  // Keep an outside https link as it is; Drive photos are stored by file id.
+  const photo = photoFile ? "" : /^https:\/\/[^\s]{1,1000}$/.test(photoValue) ? photoValue : "";
+  return {
+    schemaVersion: 1,
+    id,
+    coachId,
+    name,
+    age: cleanText(source.age, 40),
+    lessons: Math.max(0, Math.min(100000, Number.parseInt(String(source.lessons ?? 0), 10) || 0)),
+    parentHp: cleanText(source.parentHp ?? source.parent_hp, 60),
+    status,
+    centre: cleanText(source.centre, 160),
+    photo,
+    photoFile: photoFile && /^[A-Za-z0-9_-]{10,200}$/.test(photoFile) ? photoFile : "",
+    createdAt: cleanText(source.createdAt ?? source.created_at, 40) || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+// What the app receives: a ready-to-show photo link.
+async function studentForApp(record: Record<string, unknown>) {
+  const photo = record.photoFile ? await mediaUrl(String(record.coachId), String(record.photoFile)) : String(record.photo || "");
+  return { ...record, photo, coach_id: record.coachId, parent_hp: record.parentHp, created_at: record.createdAt };
+}
+
+async function readDriveText(accessToken: string, fileId: string, maxBytes: number) {
+  const response = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
+    headers: { authorization: `Bearer ${accessToken}` },
+  });
+  if (!response.ok) throw new Error(`Google Drive read failed (${response.status})`);
+  const text = await response.text();
+  if (new TextEncoder().encode(text).length > maxBytes) throw new Error("Drive file is too large");
+  return text;
+}
+
+async function deleteDriveFile(accessToken: string, fileId: string) {
+  const response = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${accessToken}` },
+  });
+  if (!response.ok && response.status !== 404) throw new Error(`Google Drive delete failed (${response.status})`);
+}
+
+async function coachDataFolders(accessToken: string, rootFolderId: string) {
+  if (!rootFolderId || rootFolderId === "pending") throw new Error("Google Drive root folder is unavailable");
+  const [studentsId, imagesId, settingsId] = await Promise.all([
+    findOrCreateFolder(accessToken, rootFolderId, STUDENT_FOLDER),
+    findOrCreateFolder(accessToken, rootFolderId, IMAGE_FOLDER),
+    findOrCreateFolder(accessToken, rootFolderId, SETTINGS_FOLDER),
+  ]);
+  return { studentsId, imagesId, settingsId };
+}
+
+async function listDriveStudents(accessToken: string, studentsId: string) {
+  const files = await listDriveFiles(
+    accessToken,
+    `'${driveQueryValue(studentsId)}' in parents and appProperties has { key='${DATA_KIND_PROPERTY}' and value='student' } and trashed = false`,
+    "id,description,appProperties",
+  );
+  const students = await mapWithConcurrency(files, 6, async file => {
+    // The description holds a copy of the record so one list call is enough.
+    try {
+      const record = JSON.parse(String(file.description || ""));
+      if (record?.id === file.appProperties?.[STUDENT_ID_PROPERTY]) return record;
+    } catch { /* read the file itself below */ }
+    try {
+      return JSON.parse(await readDriveText(accessToken, String(file.id), MAX_REPORT_BYTES));
+    } catch {
+      return null;
+    }
+  });
+  return students.filter(item => item && typeof item === "object" && item.id) as Record<string, unknown>[];
+}
+
+async function studentFile(accessToken: string, studentsId: string, studentId: string) {
+  const files = await listDriveFiles(
+    accessToken,
+    `'${driveQueryValue(studentsId)}' in parents and appProperties has { key='${STUDENT_ID_PROPERTY}' and value='${driveQueryValue(studentId)}' } and trashed = false`,
+    "id",
+  );
+  return files[0] ? String(files[0].id) : "";
+}
+
+async function saveDriveStudent(accessToken: string, studentsId: string, record: Record<string, unknown>) {
+  const existingId = await studentFile(accessToken, studentsId, String(record.id));
+  const text = JSON.stringify(record);
+  await saveDriveMedia(accessToken, existingId || null, {
+    name: `student-${record.id}.json`,
+    parents: [studentsId],
+    mimeType: "application/json",
+    description: text,
+    appProperties: { [DATA_KIND_PROPERTY]: "student", [STUDENT_ID_PROPERTY]: String(record.id) },
+  }, new TextEncoder().encode(text), "application/json");
+}
+
+async function findDataFile(accessToken: string, folderId: string, kind: string) {
+  const files = await listDriveFiles(
+    accessToken,
+    `'${driveQueryValue(folderId)}' in parents and appProperties has { key='${DATA_KIND_PROPERTY}' and value='${driveQueryValue(kind)}' } and trashed = false`,
+    "id,createdTime,modifiedTime,name",
+  );
+  files.sort((a, b) => String(b.modifiedTime || "").localeCompare(String(a.modifiedTime || "")));
+  return files;
+}
+
+async function readDriveDesign(accessToken: string, settingsId: string) {
+  const [file] = await findDataFile(accessToken, settingsId, "design");
+  if (!file) return null;
+  const design = JSON.parse(await readDriveText(accessToken, String(file.id), MAX_DESIGN_BYTES));
+  return design && typeof design === "object" && !Array.isArray(design) ? design : null;
+}
+
+// The coach's private profile details (phone) kept in their Drive.
+async function readDriveProfile(accessToken: string, settingsId: string) {
+  const [file] = await findDataFile(accessToken, settingsId, "profile");
+  if (!file) return null;
+  const profile = JSON.parse(await readDriveText(accessToken, String(file.id), 64 * 1024));
+  return profile && typeof profile === "object" && !Array.isArray(profile) ? profile as Record<string, unknown> : null;
+}
+
+async function saveDriveProfile(accessToken: string, settingsId: string, profile: Record<string, unknown>) {
+  const clean = { phone: cleanText(profile.phone, 60), updatedAt: new Date().toISOString() };
+  const [existing] = await findDataFile(accessToken, settingsId, "profile");
+  await saveDriveMedia(accessToken, existing ? String(existing.id) : null, {
+    name: "my-profile.json",
+    parents: [settingsId],
+    mimeType: "application/json",
+    appProperties: { [DATA_KIND_PROPERTY]: "profile" },
+  }, new TextEncoder().encode(JSON.stringify(clean)), "application/json");
+  return clean;
+}
+
+async function saveDriveDesign(accessToken: string, settingsId: string, design: Record<string, unknown>) {
+  const text = JSON.stringify(design);
+  if (new TextEncoder().encode(text).length > MAX_DESIGN_BYTES) throw new Error("Certificate design is too large");
+  const [existing] = await findDataFile(accessToken, settingsId, "design");
+  await saveDriveMedia(accessToken, existing ? String(existing.id) : null, {
+    name: DESIGN_FILE_NAME,
+    parents: [settingsId],
+    mimeType: "application/json",
+    appProperties: { [DATA_KIND_PROPERTY]: "design" },
+  }, new TextEncoder().encode(text), "application/json");
+}
+
+const IMAGE_TYPES: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
+
+async function saveDriveImage(accessToken: string, imagesId: string, bytes: Uint8Array, mimeType: string, name: string, extraProperties: Record<string, string> = {}) {
+  if (!IMAGE_TYPES[mimeType]) throw new Error("Choose a PNG, JPG, WebP or GIF image");
+  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) throw new Error("Images must be 5 MB or smaller");
+  const saved = await saveDriveMedia(accessToken, null, {
+    name: `${cleanText(name, 80).replace(/[^\w.-]+/g, "-") || "image"}.${IMAGE_TYPES[mimeType]}`,
+    parents: [imagesId],
+    mimeType,
+    appProperties: { [DATA_KIND_PROPERTY]: "image", ...extraProperties },
+  }, bytes, mimeType);
+  if (!saved?.id) throw new Error("Unable to save the image to Google Drive");
+  return String(saved.id);
+}
+
+function legacyImagePath(value: unknown) {
+  const base = String(Deno.env.get("SUPABASE_URL") || "").replace(/\/+$/, "");
+  const prefix = `${base}/storage/v1/object/public/${LEGACY_IMAGE_BUCKET}/`;
+  if (typeof value !== "string" || !value.startsWith(prefix)) return "";
+  return decodeURIComponent(value.slice(prefix.length).split("?")[0]);
+}
+
+function legacyImageUrl(path: string) {
+  return admin.storage.from(LEGACY_IMAGE_BUCKET).getPublicUrl(path).data.publicUrl as string;
+}
+
+// Copies one old database-storage image into the coach's Drive. Safe to run
+// again: an image already copied is found by its old path.
+async function copyLegacyImage(accessToken: string, imagesId: string, coachId: string, path: string) {
+  const existing = await listDriveFiles(
+    accessToken,
+    `'${driveQueryValue(imagesId)}' in parents and appProperties has { key='${SOURCE_PATH_PROPERTY}' and value='${driveQueryValue(path.slice(0, 100))}' } and trashed = false`,
+    "id",
+  );
+  if (existing[0]) return mediaUrl(coachId, String(existing[0].id));
+  const { data, error } = await admin.storage.from(LEGACY_IMAGE_BUCKET).download(path);
+  if (error || !data) return "";
+  const bytes = new Uint8Array(await data.arrayBuffer());
+  const mimeType = IMAGE_TYPES[data.type] ? data.type : path.endsWith(".png") ? "image/png" : path.endsWith(".webp") ? "image/webp" : path.endsWith(".gif") ? "image/gif" : "image/jpeg";
+  if (bytes.length > MAX_IMAGE_BYTES) return "";
+  const name = path.split("/").pop()?.replace(/\.[^.]+$/, "") || "image";
+  const fileId = await saveDriveImage(accessToken, imagesId, bytes, mimeType, name, { [SOURCE_PATH_PROPERTY]: path.slice(0, 100) });
+  return mediaUrl(coachId, fileId);
+}
+
+async function listLegacyImages(folder: string, search: string) {
+  const { data, error } = await admin.storage.from(LEGACY_IMAGE_BUCKET).list(folder, { limit: 1000, search });
+  if (error) throw new Error("Unable to list saved images");
+  return (data || []).filter(item => item?.name && item.name.startsWith(search)).map(item => `${folder}/${item.name}`);
+}
+
+function replaceAllText(text: string, mapping: Map<string, string>) {
+  let result = text;
+  for (const [from, to] of mapping) if (from && to) result = result.split(from).join(to);
+  return result;
+}
+
+async function coachDriveAccess(centreId: string, coachId: string) {
+  const { data: connection, error } = await admin.from("coach_drive_connections")
+    .select("coach_id,centre_id,root_folder_id,root_folder_url,encrypted_refresh_token,status")
+    .eq("centre_id", centreId).eq("coach_id", coachId).maybeSingle();
+  if (error) throw new Error("Unable to load coach Drive connection");
+  if (!connection || connection.status !== "connected" || !connection.encrypted_refresh_token || !connection.root_folder_id) {
+    throw Object.assign(new Error("Connect your Google Drive first. Your students are saved in your own Drive."), { code: "DRIVE_NOT_CONNECTED" });
+  }
+  const clientId = Deno.env.get("GOOGLE_CLIENT_ID");
+  const clientSecret = Deno.env.get("GOOGLE_CLIENT_SECRET");
+  const encryptionKey = Deno.env.get("DRIVE_TOKEN_ENCRYPTION_KEY");
+  if (!clientId || !clientSecret || !encryptionKey) throw new Error("Drive OAuth is not configured");
+  const refreshToken = await decryptRefreshToken(connection.encrypted_refresh_token, encryptionKey);
+  const tokens = await getDriveAccessToken(refreshToken, clientId, clientSecret);
+  return { accessToken: tokens.access_token as string, rootId: String(connection.root_folder_id), folderUrl: String(connection.root_folder_url || "") };
+}
+
+async function legacyDataPending(coachId: string) {
+  const [{ count, error: studentError }, { data: coach, error: coachError }] = await Promise.all([
+    admin.from("students").select("id", { count: "exact", head: true }).eq("coach_id", coachId),
+    admin.from("coaches").select("report_layout,phone,photo").eq("id", coachId).maybeSingle(),
+  ]);
+  if (studentError || coachError) return false;
+  const layout = coach?.report_layout;
+  const hasLayout = layout && typeof layout === "object" && !Array.isArray(layout) && Object.keys(layout).length > 0;
+  if ((count || 0) > 0 || hasLayout || String(coach?.phone || "").trim() || legacyImagePath(coach?.photo)) return true;
+  try {
+    return (await listLegacyImages("certificate", coachId)).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function lastBackup(accessToken: string, rootId: string) {
+  const backupsId = await findOrCreateFolder(accessToken, rootId, BACKUP_FOLDER);
+  const files = await findDataFile(accessToken, backupsId, "backup");
+  files.sort((a, b) => String(b.createdTime || "").localeCompare(String(a.createdTime || "")));
+  return { backupsId, files, lastAt: files[0] ? String(files[0].createdTime || "") : "" };
+}
+
+async function handleCoachDataAction(action: string, body: Record<string, unknown>, centreId: string, user: { id: string; email?: string }) {
+  let access;
+  try {
+    access = await coachDriveAccess(centreId, user.id);
+  } catch (error) {
+    const code = (error as { code?: string })?.code || "";
+    return json({ error: error instanceof Error ? error.message : "Google Drive is unavailable", code }, code ? 409 : 502);
+  }
+  const { accessToken, rootId } = access;
+  try {
+    const folders = await coachDataFolders(accessToken, rootId);
+
+    if (action === "data-load") {
+      const [students, design, profile, pending, backup] = await Promise.all([
+        listDriveStudents(accessToken, folders.studentsId),
+        readDriveDesign(accessToken, folders.settingsId).catch(() => null),
+        readDriveProfile(accessToken, folders.settingsId).catch(() => null),
+        legacyDataPending(user.id),
+        lastBackup(accessToken, rootId).catch(() => ({ lastAt: "" })),
+      ]);
+      return json({
+        students: await Promise.all(students.map(studentForApp)),
+        design,
+        profile: profile ? { phone: String(profile.phone || "") } : null,
+        migration_pending: pending,
+        last_backup_at: backup.lastAt,
+        folder_url: access.folderUrl,
+      });
+    }
+
+    if (action === "student-save") {
+      let record;
+      try { record = await normalizeStudentRecord(body.student, user.id); }
+      catch (error) { return json({ error: error instanceof Error ? error.message : "Invalid student" }, 400); }
+      await saveDriveStudent(accessToken, folders.studentsId, record);
+      return json({ student: await studentForApp(record) });
+    }
+
+    if (action === "image-upload") {
+      const dataUrl = String(body.data_url || "");
+      const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+      if (!match) return json({ error: "Choose a PNG, JPG, WebP or GIF image" }, 400);
+      if (match[2].length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 4) return json({ error: "Images must be 5 MB or smaller" }, 413);
+      const bytes = Uint8Array.from(atob(match[2]), character => character.charCodeAt(0));
+      const kind = ["student", "certificate", "coach"].includes(String(body.kind)) ? String(body.kind) : "image";
+      const fileId = await saveDriveImage(accessToken, folders.imagesId, bytes, match[1], `${kind}-${String(body.name || "").slice(0, 60)}`);
+      return json({ url: await mediaUrl(user.id, fileId), file_id: fileId });
+    }
+
+    if (action === "profile-save") {
+      const profile = body.profile;
+      if (!profile || typeof profile !== "object" || Array.isArray(profile)) return json({ error: "Invalid profile" }, 400);
+      const saved = await saveDriveProfile(accessToken, folders.settingsId, profile as Record<string, unknown>);
+      // The phone number now lives in Drive; clear any old copy in the database.
+      await admin.from("coaches").update({ phone: "" }).eq("id", user.id);
+      return json({ profile: { phone: saved.phone } });
+    }
+
+    if (action === "design-save") {
+      const layout = body.layout;
+      if (!layout || typeof layout !== "object" || Array.isArray(layout)) return json({ error: "Invalid certificate design" }, 400);
+      await saveDriveDesign(accessToken, folders.settingsId, layout as Record<string, unknown>);
+      // The design now lives in Drive; clear any old copy in the database.
+      await admin.from("coaches").update({ report_layout: {} }).eq("id", user.id);
+      return json({ ok: true });
+    }
+
+    if (action === "data-migrate") {
+      // Step 1: students, a few at a time so each call stays short.
+      const { data: legacyStudents, error: legacyError } = await admin.from("students").select("*")
+        .eq("coach_id", user.id).limit(MIGRATE_STUDENTS_PER_CALL);
+      if (legacyError) return json({ error: "Unable to read saved students" }, 500);
+      if (legacyStudents && legacyStudents.length) {
+        for (const row of legacyStudents) {
+          const oldPath = legacyImagePath(row.photo);
+          let photo = String(row.photo || "");
+          let photoCopied = true;
+          if (oldPath) {
+            // If the photo can't be copied, keep its old link and old file.
+            const copied = await copyLegacyImage(accessToken, folders.imagesId, user.id, oldPath).catch(() => "");
+            if (copied) photo = copied;
+            else photoCopied = false;
+          }
+          const record = await normalizeStudentRecord({ ...row, photo, parentHp: row.parent_hp, createdAt: row.created_at }, user.id);
+          // Never overwrite a newer Drive copy of the same student.
+          if (!await studentFile(accessToken, folders.studentsId, record.id)) {
+            await saveDriveStudent(accessToken, folders.studentsId, record);
+          }
+          const { error: deleteError } = await admin.from("students").delete().eq("id", row.id).eq("coach_id", user.id);
+          if (deleteError) throw new Error("Unable to remove a student from the database after copying it");
+          const oldPhotos = photoCopied ? await listLegacyImages("student", String(row.id)).catch(() => []) : [];
+          if (oldPhotos.length) await admin.storage.from(LEGACY_IMAGE_BUCKET).remove(oldPhotos);
+        }
+        return json({ done: false, moved_students: legacyStudents.length });
+      }
+
+      // Step 2: the coach's own phone number and photo.
+      const { data: coachRow } = await admin.from("coaches").select("phone,photo").eq("id", user.id).maybeSingle();
+      const oldPhone = String(coachRow?.phone || "").trim();
+      if (oldPhone) {
+        const driveProfile = await readDriveProfile(accessToken, folders.settingsId).catch(() => null);
+        if (!String(driveProfile?.phone || "").trim()) await saveDriveProfile(accessToken, folders.settingsId, { phone: oldPhone });
+        await admin.from("coaches").update({ phone: "" }).eq("id", user.id);
+      }
+      const coachPhotoPath = legacyImagePath(coachRow?.photo);
+      if (coachPhotoPath) {
+        const copied = await copyLegacyImage(accessToken, folders.imagesId, user.id, coachPhotoPath).catch(() => "");
+        if (copied) {
+          await admin.from("coaches").update({ photo: copied }).eq("id", user.id);
+          const oldCoachPhotos = await listLegacyImages("coach", user.id).catch(() => []);
+          if (oldCoachPhotos.length) await admin.storage.from(LEGACY_IMAGE_BUCKET).remove(oldCoachPhotos);
+        }
+      }
+
+      // Step 3: certificate design and its images.
+      const imagePaths = await listLegacyImages("certificate", user.id);
+      const mapping = new Map<string, string>();
+      const copiedPaths: string[] = [];
+      for (const path of imagePaths) {
+        const copied = await copyLegacyImage(accessToken, folders.imagesId, user.id, path).catch(() => "");
+        if (copied) { mapping.set(legacyImageUrl(path), copied); copiedPaths.push(path); }
+      }
+      const { data: coach } = await admin.from("coaches").select("report_layout").eq("id", user.id).maybeSingle();
+      const oldLayout = coach?.report_layout;
+      const hasOldLayout = oldLayout && typeof oldLayout === "object" && !Array.isArray(oldLayout) && Object.keys(oldLayout).length > 0;
+      const driveDesign = await readDriveDesign(accessToken, folders.settingsId).catch(() => null);
+      if (hasOldLayout && !driveDesign) {
+        await saveDriveDesign(accessToken, folders.settingsId, JSON.parse(replaceAllText(JSON.stringify(oldLayout), mapping)));
+      } else if (driveDesign && mapping.size) {
+        const text = JSON.stringify(driveDesign);
+        const updated = replaceAllText(text, mapping);
+        if (updated !== text) await saveDriveDesign(accessToken, folders.settingsId, JSON.parse(updated));
+      }
+      // Saved reports keep their own copy of the design: point them at Drive too.
+      if (mapping.size) {
+        const { recordsId } = await getReportFolders(accessToken, rootId);
+        const files = await listDriveFiles(accessToken, `'${driveQueryValue(recordsId)}' in parents and mimeType = 'application/json' and trashed = false`, "id,name,mimeType,appProperties");
+        await mapWithConcurrency(files, 4, async file => {
+          const text = await readDriveText(accessToken, String(file.id), MAX_REPORT_BYTES);
+          const updated = replaceAllText(text, mapping);
+          if (updated !== text) {
+            await saveDriveMedia(accessToken, String(file.id), { mimeType: "application/json" }, new TextEncoder().encode(updated), "application/json");
+          }
+        });
+      }
+      if (hasOldLayout) await admin.from("coaches").update({ report_layout: {} }).eq("id", user.id);
+      if (copiedPaths.length) await admin.storage.from(LEGACY_IMAGE_BUCKET).remove(copiedPaths);
+      await admin.from("audit_logs").insert({ actor_id: user.id, centre_id: centreId, action: "coach_data.moved_to_drive", metadata: {} });
+      return json({ done: true });
+    }
+
+    if (action === "backup-run") {
+      const { backupsId, files, lastAt } = await lastBackup(accessToken, rootId);
+      if (!body.force && lastAt && Date.now() - Date.parse(lastAt) < BACKUP_INTERVAL_MS) {
+        return json({ skipped: true, last_backup_at: lastAt });
+      }
+      const { recordsId } = await getReportFolders(accessToken, rootId);
+      const [students, design, profile, reports, images] = await Promise.all([
+        listDriveStudents(accessToken, folders.studentsId),
+        readDriveDesign(accessToken, folders.settingsId).catch(() => null),
+        readDriveProfile(accessToken, folders.settingsId).catch(() => null),
+        listReportRecords(accessToken, recordsId).catch(() => []),
+        findDataFile(accessToken, folders.imagesId, "image").catch(() => []),
+      ]);
+      const now = new Date();
+      const backup = {
+        app: "JomNittaku",
+        backupVersion: 1,
+        createdAt: now.toISOString(),
+        coach: { id: user.id, email: user.email || "", phone: String(profile?.phone || "") },
+        centreId,
+        students,
+        certificateDesign: design,
+        reports,
+        images: images.map(file => ({ id: file.id, name: file.name })),
+      };
+      const stamp = now.toISOString().slice(0, 16).replace("T", " ").replace(":", "");
+      const saved = await saveDriveMedia(accessToken, null, {
+        name: `JomNittaku backup ${stamp}.json`,
+        parents: [backupsId],
+        mimeType: "application/json",
+        appProperties: { [DATA_KIND_PROPERTY]: "backup" },
+      }, new TextEncoder().encode(JSON.stringify(backup, null, 2)), "application/json");
+      if (!saved?.id) throw new Error("Unable to save the backup");
+      // Keep the newest backups only.
+      const old = files.slice(BACKUPS_TO_KEEP - 1);
+      await mapWithConcurrency(old, 3, file => deleteDriveFile(accessToken, String(file.id)).catch(() => undefined));
+      return json({ ok: true, last_backup_at: now.toISOString() });
+    }
+  } catch (error) {
+    return json({ error: error instanceof Error ? error.message : "Google Drive request failed" }, 502);
+  }
+  return json({ error: "Unknown coach Drive action" }, 400);
+}
+
 export async function handleDriveRequest(request: Request) {
   if (request.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (request.method !== "POST") return json({ error: "Use POST for Google Drive actions" }, 405);
@@ -409,6 +912,12 @@ export async function handleDriveRequest(request: Request) {
               const eligibleStudents = new Set((studentResult.data || [])
                 .filter(student => !student.centre_id || student.centre_id === requestedCentreId)
                 .map(student => String(student.id)));
+              // Students now live in the coach's Drive. Read them only when a
+              // report points at a student the database doesn't have.
+              if (records.some(record => record.studentId && !eligibleStudents.has(String(record.studentId)))) {
+                const studentsId = await findOrCreateFolder(accessToken, String(owner.root_folder_id), STUDENT_FOLDER);
+                for (const student of await listDriveStudents(accessToken, studentsId)) eligibleStudents.add(String(student.id));
+              }
               const finalizedIds = new Set(records.filter(record => record.recordType === "report").map(record => String(record.id)));
               for (const record of records) {
                 if (record.coachId !== owner.coach_id) throw new Error("Drive record has a mismatched coach owner");
@@ -495,8 +1004,16 @@ export async function handleDriveRequest(request: Request) {
             .eq("id", record.studentId)
             .maybeSingle();
           if (studentError) return json({ error: "Unable to verify report student" }, 500);
-          if (!student || student.coach_id !== record.coachId || (student.centre_id && student.centre_id !== requestedCentreId)) {
-            return json({ error: "Report student is not part of this centre and coach" }, 403);
+          if (student) {
+            if (student.coach_id !== record.coachId || (student.centre_id && student.centre_id !== requestedCentreId)) {
+              return json({ error: "Report student is not part of this centre and coach" }, 403);
+            }
+          } else {
+            // Students saved in the coach's own Drive.
+            const studentsId = await findOrCreateFolder(tokens.access_token, connection.root_folder_id, STUDENT_FOLDER);
+            if (!await studentFile(tokens.access_token, studentsId, String(record.studentId))) {
+              return json({ error: "Report student is not part of this centre and coach" }, 403);
+            }
           }
         }
         if (body.hybrid_draft) {
@@ -615,6 +1132,9 @@ export async function handleDriveRequest(request: Request) {
   try { verifiedRole = await membershipRole(centreId, user.id); }
   catch { return json({ error: "Unable to verify coach membership" }, 500); }
   if (verifiedRole !== "coach") return json({ error: "Active coach membership required" }, 403);
+  if (["data-load", "student-save", "image-upload", "design-save", "profile-save", "data-migrate", "backup-run"].includes(action)) {
+    return handleCoachDataAction(action, body, centreId, user);
+  }
   if (action === "disconnect") {
     const { error } = await admin.from("coach_drive_connections")
       .update({ status: "disconnected", encrypted_refresh_token: null }).eq("centre_id", centreId).eq("coach_id", user.id);

@@ -225,6 +225,25 @@ export function initApp(config = {}) {
       ? createReportDriveRepository(body => invokePrivileged("google-drive-oauth", body))
       : null;
     const reportLocalStore = supabase && typeof indexedDB !== "undefined" ? createIndexedDbReportStore(indexedDB) : null;
+    // Coach data (students, photos, certificate design) lives in the coach's
+    // own Google Drive. Modes: "unknown" before the first load, "drive" when
+    // it works, "needs-drive" when the coach hasn't connected Drive yet,
+    // "drive-error" when Drive couldn't be reached, and "legacy" when the
+    // server hasn't been updated yet (data stays in the database as before).
+    let driveDataMode = "unknown";
+    let driveDataError = "";
+    let driveDataInfo = { lastBackupAt: "", folderUrl: "" };
+    let driveDesignLayout = null;
+    let driveDesignOwner = "";
+    // The coach's phone number, kept in their Drive.
+    let driveProfile = null;
+    let driveMigrationRunning = false;
+    // Moving old data runs at most once per sign-in, so an error can't loop.
+    let driveMigrationTried = false;
+    let driveDataPromise = null;
+    let driveDataLoading = false;
+    let driveBackupStarted = false;
+    let isBackingUp = false;
     let state = createInitialState();
     state.centreProfile = getCentreProfile();
     let wizardDraftId = null;
@@ -301,6 +320,16 @@ export function initApp(config = {}) {
     // Admin and centre admin accounts are switched off for now: only coach
     // and dev accounts are used. Set to true to bring them back later.
     const ADMIN_ROLES_ENABLED = false;
+    // Terms and Privacy Policy version (see public/terms.html and
+    // public/privacy.html). Change it when the text changes in an important
+    // way: every coach is asked to agree again on their next visit.
+    const LEGAL_VERSION = "2026-12-02";
+    // True when the signed-in coach hasn't agreed to LEGAL_VERSION yet.
+    let legalNeedsAcceptance = false;
+    // True when they agreed to an older version (so the screen says "updated").
+    let legalAcceptedBefore = false;
+    let legalAcceptError = "";
+    let isAcceptingLegal = false;
     let requestedCentre = null;
     // True when requestedCentre came from the signed-in account, not the URL.
     let centreFromAccount = false;
@@ -370,6 +399,20 @@ export function initApp(config = {}) {
     let firstReportTourInstance = null;
     // Counted so the tours know when a design or profile has been saved.
     let designSaveCount = 0;
+    let pictureUploadCount = 0;
+    // What the certificate guides need to know about the editor.
+    function certificateTourContext() {
+      const layout = state.auth.role === "coach" && getCurrentCoach() ? getReportLayout(getCurrentCoach()) : null;
+      const layers = layout?.layers || [];
+      const selected = layers.find(layer => layer.id === selectedReportOverlay);
+      return {
+        tool: certificateEditorTool,
+        textBoxCount: layers.filter(layer => String(layer.id).startsWith("custom-") && String(layer.type || "").includes("text")).length,
+        designCount: (layout?.designs || []).length,
+        imageSelected: !!selected && ["image", "photo"].includes(selected.type) && selected.id !== "qr",
+        pictureUploads: pictureUploadCount
+      };
+    }
     let profileSaveCount = 0;
     const getFirstReportTour = () => firstReportTourInstance || (firstReportTourInstance = createGuidedTour({
       getContext: () => {
@@ -385,6 +428,7 @@ export function initApp(config = {}) {
           studioView,
           avatarMenuOpen: !!state.ui.avatarMenuOpen,
           designSaves: designSaveCount,
+          ...certificateTourContext(),
           profileSaves: profileSaveCount,
           studentModalStep: onboardingModal?.type === "student" ? Number(onboardingModal.step) || 1 : 0,
           reportCount: coach ? state.reports.filter(report => report.coachId === coach.id).length : 0
@@ -466,6 +510,8 @@ export function initApp(config = {}) {
     let studioView = "templates";
     let studioFilter = "all";
     let studioHelpOpen = false;
+    // The guide picked in the How to panel (shows its video first).
+    let studioHelpGuide = "";
     let studioPreview = false;
     let studioZoom = 70;
     let studioPictureTarget = "";
@@ -631,9 +677,11 @@ export function initApp(config = {}) {
     async function uploadStudioPicture(file) {
       const source=await studioUpload(file);const coach=getCurrentCoach();const layout=getReportLayout(coach);
       addCertificateUpload(layout,source,file.name);
-      if (studioPictureTarget) {const layer=layout.layers.find(l=>l.id===studioPictureTarget);Object.assign(layer,{source,visible:true,objectFit:'cover'});selectedReportOverlay=layer.id;studioPictureTarget='';}
-      else addStudioPicture(layout,source,file.name);
-      coach.reportLayout=layout;if(await saveReportLayout(coach)) studioToast('Photo added');
+      let replaced=false;
+      if (studioPictureTarget) {const layer=layout.layers.find(l=>l.id===studioPictureTarget);if(layer){Object.assign(layer,{source,visible:true,objectFit:layer.type==='photo'?'cover':'contain'});if(typeof layer.textOverride==='string')delete layer.textOverride;selectedReportOverlay=layer.id;replaced=true;}studioPictureTarget='';}
+      if(!replaced) addStudioPicture(layout,source,file.name);
+      pictureUploadCount++;
+      coach.reportLayout=layout;if(await saveReportLayout(coach)) studioToast(replaced?'Image replaced':'Photo added');
     }
     // Delete one of the coach's own saved designs (never a built-in template).
     // If it is the design in use, the coach goes back to the template it was
@@ -681,7 +729,13 @@ export function initApp(config = {}) {
         if(action==='studio-delete-design')return deleteSavedDesign(trigger?.dataset.designId || '');
         if(action==='studio-gallery'){studioView='templates';studioPreview=false;return render();}
         if(action==='studio-editor'){studioView='editor';return render();}
-        if(action==='studio-help'){studioHelpOpen=!studioHelpOpen;return render();}
+        if(action==='studio-help'){studioHelpOpen=!studioHelpOpen;studioHelpGuide='';return render();}
+        if(action==='studio-help-guide'){studioHelpGuide=trigger?.dataset.tour||'';return render();}
+        if(action==='studio-help-back'){studioHelpGuide='';return render();}
+        if(action==='studio-replace-image'){
+          if(!selectedReportOverlay||selectedReportOverlay==='qr')return studioToast('Click a picture on the certificate first.');
+          studioPictureTarget=selectedReportOverlay;return document.getElementById('studioPictureUpload')?.click();
+        }
         if(action==='studio-preview'){studioPreview=!studioPreview;return render();}
         if(action==='studio-demo-nav')return studioToast('This preview focuses on Certificate Design. Choose a template to get started.');
         if(action==='studio-upload-background')return document.getElementById('studioBackgroundUpload')?.click();
@@ -815,8 +869,10 @@ export function initApp(config = {}) {
 
     function normalizeCoach(coach) {
       const photo = coach.photo || coach.photo_url || coach.photoUrl || coach.image_url || "";
+      const phoneFromDrive = driveDataMode === "drive" && driveProfile && coach.id && coach.id === driveDesignOwner;
       return {
         ...coach,
+        ...(phoneFromDrive ? { phone: driveProfile.phone || "" } : {}),
         centreId: coach.centreId ?? coach.centre_id ?? "",
         centreContact: coach.centreContact ?? coach.centre_contact ?? "",
         branchAddress: coach.branchAddress || coach.branch_address || coach.branch || "",
@@ -833,7 +889,10 @@ export function initApp(config = {}) {
               order: link.order || index + 1
             }))
           : DEFAULT_COACH_LINKS.map(link => ({ ...link }))
-        , reportLayout: normalizeReportLayout(coach.reportLayout || coach.report_layout)
+        , reportLayout: normalizeReportLayout(
+          driveDataMode === "drive" && driveDesignLayout && coach.id && coach.id === driveDesignOwner
+            ? driveDesignLayout
+            : coach.reportLayout || coach.report_layout)
       };
     }
 
@@ -1545,6 +1604,24 @@ export function initApp(config = {}) {
 
     async function refreshStudentsFromSupabase() {
       if (!supabase || !state.auth.userId) return;
+      if (state.auth.role === "coach" && !isCertificatePreview && driveDataMode !== "legacy") {
+        // Drive is slower than the database, so it loads in the background and
+        // never holds up the first screen.
+        if (!driveDataPromise) {
+          const userId = state.auth.userId;
+          driveDataLoading = true;
+          driveDataPromise = loadCoachDriveData()
+            .catch(() => false)
+            .then(async loaded => {
+              driveDataPromise = null;
+              driveDataLoading = false;
+              if (state.auth.userId !== userId) return;
+              if (!loaded && driveDataMode === "legacy") await refreshStudentsFromSupabase();
+              if (authReady) render();
+            });
+        }
+        if (driveDataMode === "drive") return;
+      }
       const query = supabase.from("students").select("*").order("created_at", { ascending: true });
       const { data, error } = state.auth.role === "admin" || state.auth.role === "centre_admin"
         ? await query
@@ -1553,6 +1630,120 @@ export function initApp(config = {}) {
       const students = data.map(normalizeStudent);
       state.students = students.filter(student => student.status !== "Deleted");
       deletedStudents = students.filter(student => student.status === "Deleted");
+    }
+
+    // Is this error from a server that doesn't have the Drive data actions yet,
+    // or an account the Drive service doesn't treat as a coach?
+    function isLegacyDriveDataError(error) {
+      return /Unknown coach Drive action|coach membership required|Centre membership required/i.test(error?.message || "");
+    }
+
+    function resetDriveDataState() {
+      driveDataMode = "unknown";
+      driveDataError = "";
+      driveDataInfo = { lastBackupAt: "", folderUrl: "" };
+      driveDesignLayout = null;
+      driveDesignOwner = "";
+      driveProfile = null;
+      driveMigrationTried = false;
+      driveBackupStarted = false;
+    }
+
+    function setStudentsFromList(list) {
+      const createdAt = student => String(student.createdAt || student.created_at || "");
+      const students = list.map(normalizeStudent).sort((a, b) => createdAt(a).localeCompare(createdAt(b)));
+      state.students = students.filter(student => student.status !== "Deleted");
+      deletedStudents = students.filter(student => student.status === "Deleted");
+    }
+
+    // Loads students and the certificate design from the coach's Drive.
+    // Returns false when the old database copy should be shown instead.
+    async function loadCoachDriveData() {
+      if (driveDataMode === "legacy") return false;
+      if (driveMigrationRunning) return true;
+      try {
+        const userId = state.auth.userId;
+        const result = await invokePrivileged("google-drive-oauth", { action: "data-load", centre_id: state.auth.centreId });
+        if (state.auth.userId !== userId) return true;
+        driveDataMode = "drive";
+        driveDataError = "";
+        driveDataInfo = { lastBackupAt: result.last_backup_at || "", folderUrl: result.folder_url || "" };
+        let list = Array.isArray(result.students) ? result.students : [];
+        if (result.migration_pending) {
+          // Until everything is moved, also show students still in the database.
+          const { data } = await supabase.from("students").select("*").eq("coach_id", state.auth.userId);
+          const inDrive = new Set(list.map(student => student.id));
+          list = [...list, ...(Array.isArray(data) ? data.filter(student => !inDrive.has(student.id)) : [])];
+        }
+        setStudentsFromList(list);
+        driveProfile = result.profile && typeof result.profile === "object" ? { phone: String(result.profile.phone || "") } : { phone: "" };
+        applyDriveDesign(result.design || null);
+        if (result.migration_pending) runDriveDataMigration();
+        else maybeRunDriveBackup();
+        return true;
+      } catch (error) {
+        if (error?.code === "DRIVE_NOT_CONNECTED") { driveDataMode = "needs-drive"; driveDataError = ""; return false; }
+        if (isLegacyDriveDataError(error)) { driveDataMode = "legacy"; return false; }
+        console.warn("Unable to load students from Google Drive", error);
+        driveDataMode = "drive-error";
+        driveDataError = error?.message || "Google Drive could not be reached.";
+        return false;
+      }
+    }
+
+    function applyDriveDesign(design) {
+      driveDesignOwner = state.auth.userId || "";
+      driveDesignLayout = design && typeof design === "object" ? structuredClone(design) : null;
+      const coach = state.coaches.find(item => item.id === driveDesignOwner);
+      if (coach && driveProfile) coach.phone = driveProfile.phone || "";
+      if (!driveDesignLayout) return;
+      if (coach) coach.reportLayout = normalizeReportLayout(structuredClone(driveDesignLayout));
+    }
+
+    // Moves students, photos and the certificate design from the database
+    // into the coach's Drive, a few at a time. Safe to run again.
+    async function runDriveDataMigration() {
+      if (driveMigrationRunning || driveMigrationTried || driveDataMode !== "drive") return;
+      driveMigrationRunning = true;
+      driveMigrationTried = true;
+      render();
+      try {
+        for (let round = 0; round < 500; round += 1) {
+          const result = await invokePrivileged("google-drive-oauth", { action: "data-migrate", centre_id: state.auth.centreId });
+          if (result?.done) break;
+        }
+      } catch (error) {
+        console.warn("Unable to move data to Google Drive", error);
+        driveDataError = `Some students couldn't be moved to your Google Drive yet: ${error?.message || "please try again"}`;
+      }
+      driveMigrationRunning = false;
+      await loadCoachDriveData();
+      await refreshCoachesFromSupabase().catch(() => {});
+      render();
+    }
+
+    async function maybeRunDriveBackup(force = false) {
+      if (driveDataMode !== "drive" || (!force && driveBackupStarted)) return;
+      const last = Date.parse(driveDataInfo.lastBackupAt || "");
+      if (!force && Number.isFinite(last) && Date.now() - last < 24 * 60 * 60 * 1000) return;
+      driveBackupStarted = true;
+      isBackingUp = true;
+      if (force) render();
+      try {
+        const result = await invokePrivileged("google-drive-oauth", { action: "backup-run", centre_id: state.auth.centreId, force });
+        if (result?.last_backup_at) driveDataInfo.lastBackupAt = result.last_backup_at;
+      } catch (error) {
+        console.warn("Backup failed", error);
+        if (force) alert(error?.message || "The backup could not be made. Please try again.");
+      }
+      isBackingUp = false;
+      if (force || state.ui.page === "centre-settings") render();
+    }
+
+    async function saveDriveDesign(layout) {
+      await invokePrivileged("google-drive-oauth", { action: "design-save", centre_id: state.auth.centreId, layout });
+      driveDesignOwner = state.auth.userId || "";
+      driveDesignLayout = structuredClone(layout);
     }
 
     async function refreshCoachAccountCount() {
@@ -2306,6 +2497,7 @@ export function initApp(config = {}) {
         state.coaches = [coach, ...state.coaches.filter(item => item.id !== coach.id)];
       }
       if (previousUserId && (previousUserId !== user.id || previousCentreId !== centreId)) {
+        resetDriveDataState();
         invalidateReportReads();
         state.reports = [];
         state.reportDrafts = {};
@@ -2339,6 +2531,8 @@ export function initApp(config = {}) {
         requestedCentre = centreMembership.centres;
         centreFromAccount = true;
       }
+      legalNeedsAcceptance = state.auth.role === "coach" ? await coachNeedsLegalAcceptance(user.id) : false;
+      legalAcceptError = "";
       if (!state.auth.role) {
         await supabase.auth.signOut();
         loginError = authHomeCentre?.name && requestedCentre
@@ -2351,6 +2545,65 @@ export function initApp(config = {}) {
                 : `This account isn't part of ${requestedCentre.name} yet. New coaches can sign up with Google.`)
               : "This account isn't part of a centre yet. Open your centre's link and sign in with Google to join.";
       }
+    }
+
+    // Has this coach agreed to the current Terms and Privacy Policy?
+    // If the legal_acceptances table isn't set up yet, don't block anyone.
+    async function coachNeedsLegalAcceptance(userId) {
+      if (!supabase || !userId) return false;
+      try {
+        const { data, error } = await supabase.from("legal_acceptances")
+          .select("version").eq("user_id", userId);
+        if (error) { console.warn("Unable to check Terms agreement", error); return false; }
+        const versions = Array.isArray(data) ? data.map(row => row.version) : [];
+        legalAcceptedBefore = versions.length > 0;
+        return !versions.includes(LEGAL_VERSION);
+      } catch (error) {
+        console.warn("Unable to check Terms agreement", error);
+        return false;
+      }
+    }
+
+    async function acceptLegalTerms() {
+      if (!document.getElementById("legalAgree")?.checked) {
+        legalAcceptError = "Please tick the box to agree first.";
+        return render();
+      }
+      isAcceptingLegal = true;
+      legalAcceptError = "";
+      render();
+      try {
+        const { error } = await supabase.from("legal_acceptances")
+          .upsert({ user_id: state.auth.userId, version: LEGAL_VERSION }, { onConflict: "user_id,version", ignoreDuplicates: true });
+        if (error) throw error;
+        legalNeedsAcceptance = false;
+      } catch (error) {
+        legalAcceptError = error.message || "Couldn't save. Please try again.";
+      }
+      isAcceptingLegal = false;
+      render();
+    }
+
+    function legalLinks(className = "") {
+      return `<a class="${className}" href="/terms" target="_blank" rel="noopener">Terms and Conditions</a> and <a class="${className}" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>`;
+    }
+
+    function renderLegalGate() {
+      const updated = legalAcceptedBefore ? "We've updated our" : "Before you start, please read our";
+      return loginScreen(`
+          <div class="login-panel login-card legal-gate">
+            ${loginLogoBadge()}
+            <div class="login-card-head">
+              <h1>Terms and privacy</h1>
+              <p>${updated} ${legalLinks()}.</p>
+            </div>
+            <div class="login-form">
+              <label class="legal-agree" for="legalAgree"><input id="legalAgree" type="checkbox"> <span>I have read and agree to the Terms and Conditions and Privacy Policy.</span></label>
+              ${legalAcceptError ? `<p class="form-error" role="alert">${escapeHtml(legalAcceptError)}</p>` : ""}
+              <button class="primary-btn" type="button" data-action="legal-accept" ${isAcceptingLegal ? "disabled" : ""}>${isAcceptingLegal ? "Saving..." : "Agree and continue"}</button>
+              <button class="ghost-btn" type="button" data-action="logout">Sign out</button>
+            </div>
+          </div>`);
     }
 
     // A brand-new Google account joins the centre whose link it opened, as a
@@ -2415,6 +2668,7 @@ export function initApp(config = {}) {
     }
 
     async function logout() {
+      resetDriveDataState();
       firstReportTourInstance?.stop();
       // The setup reminder comes back on the next login.
       setupCardDismissed = false;
@@ -2618,6 +2872,7 @@ export function initApp(config = {}) {
               </div>
               ${loginError ? `<p class="form-error" role="alert">${escapeHtml(loginError)}</p>` : ""}
               <button class="primary-btn" type="submit" ${isSigningIn ? "disabled" : ""}>${isSigningIn ? "Signing in..." : "Sign in"}</button>
+              <p class="login-legal">By continuing, you agree to our ${legalLinks()}.</p>
             </form>
           </div>`);
     }
@@ -3009,6 +3264,7 @@ export function initApp(config = {}) {
 
       return `
         <section class="page ${state.ui.page === "students" ? "active" : ""}">
+          ${renderStudentsDriveNotice()}
           <div class="table-card">
             <div class="table-topline">
               <div class="section-title">
@@ -3073,8 +3329,8 @@ export function initApp(config = {}) {
     }
 
     function renderTutorialsPage() {
-      const icons = { report: "reports", students: "students", certificate: "certificate-design", profile: "coaches" };
-      const order = ["report", "students", "certificate", "profile"];
+      const icons = { report: "reports", students: "students", certificate: "certificate-design", profile: "coaches", "cert-add-text": "certificate-design", "cert-change-words": "certificate-design", "cert-replace-logo": "certificate-design", "cert-upload-design": "certificate-design" };
+      const order = ["report", "students", "certificate", ...certificateGuides(), "profile"];
       return `
         <section class="page ${state.ui.page === "tutorials" ? "active" : ""}">
           <div class="section-title tutorials-head"><h2>Tutorials</h2><p>Pick a guide. A pointer shows you where to click, one step at a time. You do the real thing as you go.</p></div>
@@ -3283,8 +3539,36 @@ export function initApp(config = {}) {
         renderPanel:()=>renderCertificateToolPanel(coach),
         renderToolbar:()=>renderReportLayoutToolbar(coach),
         renderCanvas:()=>renderReportTemplate(getCertificateDesignPreviewReport(coach), getReportLayout(coach))
-      });
-      return renderStudio({layout:getReportLayout(coach),view:"templates",filter:studioFilter,preview:false,zoom:studioZoom,tool:certificateEditorTool,isDemo:isCertificatePreview,escape:escapeHtml,renderMini:renderStudioMini});
+      }).replace(/<\/section>\s*$/, `${renderStudioHelp()}</section>`);
+      return renderStudio({layout:getReportLayout(coach),view:"templates",filter:studioFilter,preview:false,zoom:studioZoom,tool:certificateEditorTool,isDemo:isCertificatePreview,escape:escapeHtml,renderMini:renderStudioMini}).replace(/<\/section>\s*$/, `${renderStudioHelp()}</section>`);
+    }
+
+    // "How to" panel in Certificate Design: short guides with a pointer.
+    function certificateGuides() { return ["cert-add-text", "cert-change-words", "cert-replace-logo", "cert-upload-design"]; }
+    function renderStudioHelp() {
+      if (!studioHelpOpen) return "";
+      const guide = studioHelpGuide && certificateGuides().includes(studioHelpGuide) ? TOURS[studioHelpGuide] : null;
+      if (guide) {
+        // Phone-shaped clip on small screens, computer clip on big ones.
+        const phone = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 860px)").matches;
+        const src = `/guides/${guide.id}-${phone ? "phone" : "computer"}.mp4`;
+        return `<div class="studio-help-backdrop" data-action="studio-help"></div>
+        <div class="studio-help-panel studio-help-video-panel" role="dialog" aria-modal="true" aria-labelledby="studioHelpTitle">
+          <div class="studio-help-head"><button type="button" class="studio-help-back" data-action="studio-help-back" aria-label="Back to all guides">‹ Back</button><h3 id="studioHelpTitle">${escapeHtml(guide.title)}</h3><button type="button" class="studio-help-close" data-action="studio-help" aria-label="Close">×</button></div>
+          <video class="studio-help-video ${phone ? "is-phone" : ""}" src="${src}" autoplay muted loop playsinline preload="auto" aria-label="Video: ${escapeHtml(guide.title)}"></video>
+          <div class="studio-help-actions"><button type="button" class="primary-btn" data-action="start-tour" data-tour="${guide.id}">Show me step by step</button></div>
+        </div>`;
+      }
+      return `<div class="studio-help-backdrop" data-action="studio-help"></div>
+        <div class="studio-help-panel" role="dialog" aria-modal="true" aria-labelledby="studioHelpTitle">
+          <div class="studio-help-head"><h3 id="studioHelpTitle">How to use Certificate Design</h3><button type="button" class="studio-help-close" data-action="studio-help" aria-label="Close">×</button></div>
+          <p class="muted">Pick a guide to watch a short video, then try it step by step.</p>
+          <div class="studio-help-list">${certificateGuides().map(id => {
+            const tour = TOURS[id];
+            return `<button type="button" class="studio-help-item" data-action="studio-help-guide" data-tour="${id}"><strong>${escapeHtml(tour.title)}</strong><span>${escapeHtml(tour.description)}</span><small>▶ Watch · About ${tour.minutes} min</small></button>`;
+          }).join("")}</div>
+          <p class="studio-help-tips"><strong>Quick tips:</strong> double-click words to edit them · drag to move · pull a corner to resize · click Save when you're done.</p>
+        </div>`;
     }
 
     function renderCertificateToolStrip() {
@@ -4012,6 +4296,10 @@ export function initApp(config = {}) {
               <div class="section-title"><h2>${isCoach ? "Add links for your QR" : "Centre Links"}</h2>${isCoach ? `<p>When parents scan the QR on a report, they see a page with these links.</p>` : ""}</div>
               ${isCoach ? `<button class="secondary-btn qr-preview-btn" type="button" data-action="preview-qr-page"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>How QR looks like</button>` : ""}
             </div>
+            ${isCoach ? `<div class="field qr-bio-field">
+              <label for="qrBio">Short bio <span class="muted">(shown on your QR page)</span></label>
+              <textarea id="qrBio" class="text-area" maxlength="300" rows="3" placeholder="e.g. Table tennis coach with 8 years of experience. Classes for kids and adults.">${escapeHtml(getCurrentCoach()?.bio || "")}</textarea>
+            </div>` : ""}
             ${isCoach ? `<div class="links-field-labels" aria-hidden="true"><span>Platform</span><span>Link</span></div>` : ""}
             <div class="centre-links-editor">
               ${links.map(link => `
@@ -4031,6 +4319,11 @@ export function initApp(config = {}) {
               <button class="primary-btn" type="button" data-action="save-centre-profile">Save</button>
             </div>
           </div>
+          ${isCoach ? renderDriveDataSettingsCard() : ""}
+          ${isCoach ? `<div class="profile-card centre-settings-card legal-settings-card" style="margin-top:16px;">
+            <div class="section-title"><h2>Terms and privacy</h2><p>How the app works and how we look after your data.</p></div>
+            <div class="profile-actions"><a class="secondary-btn" href="/terms" target="_blank" rel="noopener">Terms and Conditions</a><a class="secondary-btn" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></div>
+          </div>` : ""}
         </section>
       `;
     }
@@ -4347,6 +4640,11 @@ export function initApp(config = {}) {
         && ["centre_admin", "coach"].includes(state.auth.role);
       if (requestedCentre && !isMatchingCentreSession) {
         app.innerHTML = state.auth.userId && state.auth.role ? renderWrongCentre() : renderLogin();
+        attachEvents();
+        return;
+      }
+      if (state.auth.role === "coach" && legalNeedsAcceptance && !publicCoach && (isMatchingCentreSession || !requestedCentre)) {
+        app.innerHTML = renderLegalGate();
         attachEvents();
         return;
       }
@@ -5058,7 +5356,13 @@ export function initApp(config = {}) {
       if(action==="simple-delete-layer")return deleteCertificateEditorLayer();
       if (action?.startsWith("studio-")) return handleStudioAction(action, event.currentTarget);
       if (action === "first-report-tour") return startFirstReportTour();
-      if (action === "start-tour") { getFirstReportTour().start(event.currentTarget.dataset.tour); return; }
+      if (action === "start-tour") {
+        studioHelpOpen = false;
+        studioHelpGuide = "";
+        getFirstReportTour().start(event.currentTarget.dataset.tour);
+        render();
+        return;
+      }
       if (action === "reload-page") return window.location.reload();
       if (action === "setup-open") return getCoachOnboarding().openAt(event.currentTarget.dataset.step || "profile");
       if (action === "setup-dismiss") {
@@ -5189,6 +5493,13 @@ export function initApp(config = {}) {
       })();
       if (action === "sign-in") return signIn();
       if (action === "logout") return logout();
+      if (action === "legal-accept") return acceptLegalTerms();
+      if (action === "backup-now") return maybeRunDriveBackup(true);
+      if (action === "retry-drive-data") return (async () => {
+        if (driveDataMode === "drive-error") driveDataMode = "unknown";
+        await refreshStudentsFromSupabase();
+        render();
+      })();
       if (action === "toggle-avatar-menu") {
         state.ui.avatarMenuOpen = !state.ui.avatarMenuOpen;
         persist();
@@ -5303,6 +5614,7 @@ export function initApp(config = {}) {
       if (action === "save-coach-profile") return saveCoachProfile();
       if (action === "add-centre-link") {
         if (state.auth.role === "coach") {
+          keepQrBioDraft();
           const coach = getCurrentCoach();
           coach.links = [...(coach.links || []), { id: crypto.randomUUID ? crypto.randomUUID() : `link-${Date.now()}`, title: "", url: "", icon: "↗", visible: true, order: (coach.links || []).length + 1 }];
         } else {
@@ -5313,6 +5625,7 @@ export function initApp(config = {}) {
       if (action === "delete-centre-link") {
         const linkId = event.currentTarget.dataset.linkId;
         if (state.auth.role === "coach") {
+          keepQrBioDraft();
           const coach = getCurrentCoach();
           coach.links = (coach.links || []).filter(link => link.id !== linkId);
         } else {
@@ -6306,6 +6619,13 @@ export function initApp(config = {}) {
       overlay.querySelector(".qr-preview-close")?.focus();
     }
 
+    // Keeps what the coach typed in the bio box when the card redraws.
+    function keepQrBioDraft() {
+      const input = document.getElementById("qrBio");
+      const coach = getCurrentCoach();
+      if (input && coach) coach.bio = input.value.trim().slice(0, 300);
+    }
+
     async function saveCentreProfileFromInputs() {
       const links = [...document.querySelectorAll(".centre-link-row")].map(row => ({
         id: row.dataset.linkId || `link-${Date.now()}-${Math.random()}`,
@@ -6314,6 +6634,7 @@ export function initApp(config = {}) {
       }));
       if (state.auth.role === "coach") {
         const coach = getCurrentCoach();
+        keepQrBioDraft();
         coach.links = links.map((link, index) => ({
           id: link.id,
           title: link.label,
@@ -6413,11 +6734,58 @@ export function initApp(config = {}) {
       }
     }
 
+    // Shrinks big photos before they go to Drive so they load fast.
+    // Certificate images keep transparency (PNG); student photos become JPEG.
+    async function imageFileForDrive(file, kind) {
+      const readAsDataUrl = blob => new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error("Unable to read this image."));
+        reader.readAsDataURL(blob);
+      });
+      if (file.type === "image/gif") return readAsDataUrl(file);
+      const maxSide = kind === "student" || kind === "coach" ? 1000 : 2000;
+      try {
+        const bitmap = await createImageBitmap(file);
+        const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+        const keepOriginal = scale === 1 && file.size <= 1.5 * 1024 * 1024 && /^image\/(png|jpeg|webp)$/.test(file.type);
+        if (keepOriginal) { bitmap.close?.(); return readAsDataUrl(file); }
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close?.();
+        const type = kind === "student" || kind === "coach" || file.type === "image/jpeg" ? "image/jpeg" : "image/png";
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, type, 0.86));
+        return readAsDataUrl(blob || file);
+      } catch {
+        return readAsDataUrl(file);
+      }
+    }
+
     async function uploadProfileImage(file, kind, recordId) {
       if (isCertificatePreview) return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error("Unable to read this image."));reader.readAsDataURL(file);});
       if (!supabase) throw new Error("Supabase is not configured.");
       if (!file.type.startsWith("image/")) throw new Error("Choose an image file.");
       if (file.size > 5 * 1024 * 1024) throw new Error("Images must be 5 MB or smaller.");
+      if (["student", "certificate", "coach"].includes(kind) && state.auth.role === "coach" && driveDataMode !== "legacy") {
+        if (driveDataMode === "needs-drive" && kind === "student") throw new Error("Connect your Google Drive first (in Settings). Student photos are saved in your own Drive.");
+        if (driveDataMode !== "needs-drive") {
+          try {
+            const dataUrl = await imageFileForDrive(file, kind);
+            const result = await invokePrivileged("google-drive-oauth", { action: "image-upload", centre_id: state.auth.centreId, kind, name: file.name || kind, data_url: dataUrl });
+            if (!result?.url) throw new Error("The image could not be saved to Google Drive.");
+            return result.url;
+          } catch (error) {
+            if (error?.code === "DRIVE_NOT_CONNECTED") {
+              driveDataMode = "needs-drive";
+              if (kind === "student") throw new Error("Connect your Google Drive first (in Settings). Student photos are saved in your own Drive.");
+            } else if (isLegacyDriveDataError(error)) {
+              driveDataMode = "legacy";
+            } else throw error;
+          }
+        }
+      }
       const extension = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
       const path = `${kind}/${recordId}-${Date.now()}.${extension}`;
       const { error } = await supabase.storage.from(PROFILE_IMAGE_BUCKET).upload(path, file, {
@@ -6704,6 +7072,40 @@ export function initApp(config = {}) {
       return pendingSetupItems(coach, { driveStatus, studentCount: state.students.filter(student => student.coachId === coach.id).length });
     }
 
+    function formatBackupTime(value) {
+      const time = Date.parse(value || "");
+      if (!Number.isFinite(time)) return "No backup yet";
+      return new Date(time).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+    }
+
+    function renderDriveDataSettingsCard() {
+      if (driveDataMode === "legacy" || driveDataMode === "unknown") return "";
+      if (driveDataMode === "needs-drive") {
+        return `<div class="profile-card centre-settings-card drive-data-card" style="margin-top:16px;">
+          <div class="section-title"><h2>My data and backups</h2><p>Your students, photos, phone number and certificate designs are saved in your own Google Drive. Connect Google Drive above to start.</p></div>
+        </div>`;
+      }
+      return `<div class="profile-card centre-settings-card drive-data-card" style="margin-top:16px;">
+        <div class="section-title"><h2>My data and backups</h2><p>Your students, photos, phone number and certificate designs are saved in your own Google Drive. A backup is made there automatically once a day.</p></div>
+        ${driveMigrationRunning ? `<p class="report-drive-notice" role="status">Moving your students to your Google Drive…</p>` : ""}
+        ${driveDataError ? `<p class="report-drive-notice is-error" role="alert">${escapeHtml(driveDataError)}</p>` : ""}
+        <p class="muted drive-backup-time">Last backup: <strong>${escapeHtml(isBackingUp ? "Backing up…" : formatBackupTime(driveDataInfo.lastBackupAt))}</strong></p>
+        <div class="profile-actions">
+          <button class="secondary-btn" type="button" data-action="backup-now" ${isBackingUp || driveDataMode !== "drive" ? "disabled" : ""}>${isBackingUp ? "Backing up…" : "Back up now"}</button>
+          ${driveDataInfo.folderUrl ? `<a class="secondary-btn" href="${escapeHtml(driveDataInfo.folderUrl)}" target="_blank" rel="noopener">Open my Drive folder</a>` : ""}
+        </div>
+      </div>`;
+    }
+
+    function renderStudentsDriveNotice() {
+      if (state.auth.role !== "coach") return "";
+      if (driveMigrationRunning) return `<p class="report-drive-notice" role="status">Moving your students to your Google Drive… This only happens once.</p>`;
+      if (driveDataLoading && driveDataMode !== "drive") return `<p class="report-drive-notice" role="status">Loading your students from Google Drive…</p>`;
+      if (driveDataMode === "needs-drive") return `<p class="report-drive-notice is-error" role="alert">Your students are saved in your own Google Drive. Connect Google Drive to add students. <button class="secondary-btn" type="button" data-nav="centre-settings">Go to Settings</button></p>`;
+      if (driveDataMode === "drive-error") return `<p class="report-drive-notice is-error" role="alert">Couldn't load your students from Google Drive. ${escapeHtml(driveDataError)} <button class="secondary-btn" type="button" data-action="retry-drive-data">Try again</button></p>`;
+      return "";
+    }
+
     function renderSetupGuideSettingsCard() {
       if (!getOnboardingCoach()) return "";
       const items = getSetupItems();
@@ -6756,6 +7158,16 @@ export function initApp(config = {}) {
 
     async function saveCoachRecord(coach) {
       if (!supabase) throw new Error("Supabase is not configured.");
+      const designInDrive = driveDataMode === "drive" && coach.id === state.auth.userId;
+      if (designInDrive) {
+        const layout = coach.reportLayout || DEFAULT_REPORT_LAYOUT;
+        if (JSON.stringify(layout) !== JSON.stringify(driveDesignLayout)) await saveDriveDesign(layout);
+        const phone = String(coach.phone || "").trim();
+        if (phone !== (driveProfile?.phone || "")) {
+          const result = await invokePrivileged("google-drive-oauth", { action: "profile-save", centre_id: state.auth.centreId, profile: { phone } });
+          driveProfile = { phone: String(result?.profile?.phone ?? phone) };
+        }
+      }
       const { data, error } = await supabase
         .from("coaches")
         .update({
@@ -6764,12 +7176,12 @@ export function initApp(config = {}) {
           centre_contact: coach.centreContact || "",
           branch_address: coach.branchAddress || "",
           email: coach.email || "",
-          phone: coach.phone || "",
+          phone: designInDrive ? "" : coach.phone || "",
           slug: coach.slug,
           bio: coach.bio || "",
           photo: coach.photo || "",
           links: Array.isArray(coach.links) ? coach.links : [],
-          report_layout: coach.reportLayout || DEFAULT_REPORT_LAYOUT
+          ...(designInDrive ? {} : { report_layout: coach.reportLayout || DEFAULT_REPORT_LAYOUT })
         })
         .eq("id", coach.id)
         .select("*")
@@ -6780,6 +7192,29 @@ export function initApp(config = {}) {
 
     async function saveStudentRecord(student) {
       if (!supabase) throw new Error("Supabase is not configured.");
+      if (state.auth.role === "coach" && driveDataMode !== "legacy") {
+        if (driveDataMode === "needs-drive") throw new Error("Connect your Google Drive first (in Settings). Your students are saved in your own Drive.");
+        try {
+          const result = await invokePrivileged("google-drive-oauth", {
+            action: "student-save",
+            centre_id: state.auth.centreId,
+            student: {
+              id: student.id, name: student.name, lessons: Number(student.lessons) || 0, parentHp: student.parentHp || "",
+              photo: student.photo || "", status: student.status || "Active", age: student.age || "", centre: student.centre || "",
+              createdAt: student.createdAt || student.created_at || ""
+            }
+          });
+          if (driveDataMode !== "drive") { driveDataMode = "drive"; driveDataError = ""; }
+          return normalizeStudent(result.student);
+        } catch (error) {
+          if (error?.code === "DRIVE_NOT_CONNECTED") {
+            driveDataMode = "needs-drive";
+            throw new Error("Connect your Google Drive first (in Settings). Your students are saved in your own Drive.");
+          }
+          if (!isLegacyDriveDataError(error)) throw error;
+          driveDataMode = "legacy";
+        }
+      }
       const { data, error } = await supabase
         .from("students")
         .upsert({

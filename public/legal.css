@@ -1,0 +1,11 @@
+body { margin: 0; background: #f8fafd; color: #1f2937; font-family: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.6; }
+.legal { max-width: 720px; margin: 0 auto; padding: 28px 20px 64px; }
+.legal h1 { font-size: 1.9rem; line-height: 1.2; margin: 18px 0 4px; color: #111827; }
+.legal h2 { font-size: 1.15rem; margin: 28px 0 6px; color: #111827; }
+.legal p, .legal li { font-size: 1rem; }
+.legal ul { padding-left: 22px; }
+.legal li { margin: 4px 0; }
+.legal a { color: #c8102e; }
+.legal-back { display: inline-block; text-decoration: none; font-weight: 600; }
+.legal-meta { color: #6b7280; font-size: .9rem; margin: 0 0 18px; }
+.ph { background: #fff3cd; padding: 0 3px; border-radius: 3px; }

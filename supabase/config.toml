@@ -5,3 +5,10 @@ project_id = "dao-sports-method"
 enabled = true
 verify_jwt = true
 entrypoint = "./functions/google-drive-oauth/index.ts"
+
+# Shows images saved in a coach's Google Drive. Image tags can't send a sign-in
+# header, so each link carries its own signature instead (checked in the code).
+[functions.drive-media]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/drive-media/index.ts"

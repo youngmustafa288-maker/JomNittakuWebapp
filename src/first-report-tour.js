@@ -18,6 +18,13 @@ const studentSteps = (finished) => [
   { id: "student-save", target: '[data-action="onboarding-submit"]', title: "Save your student", text: "Check the details, then click here to save.", done: finished }
 ];
 
+// Shared steps for the certificate guides.
+const openCertificateEditor = [
+  { id: "cert-page", target: '[data-nav="certificate-design"]', title: "Go to Certificates", text: "Click Certificates in the menu.", done: ctx => ctx.page === "certificate-design" },
+  { id: "cert-edit", target: [".studio-template-card.is-current .studio-simple-use", ".studio-simple-use"], title: "Open your design", text: "Click Edit on the design you use.", done: ctx => ctx.page === "certificate-design" && ctx.studioView === "editor" }
+];
+const saveDesignStep = { id: "cert-save", target: '[data-action="studio-save"]', title: "Save your design", text: "When you're happy with it, click Save.", done: (ctx, base) => (ctx.designSaves || 0) > (base.designSaves || 0) };
+
 export const TOURS = {
   report: {
     id: "report",
@@ -56,6 +63,68 @@ export const TOURS = {
       { id: "cert-save", target: '[data-action="studio-save"]', title: "Save your design", text: "When you're happy with it, click Save.", done: (ctx, base) => (ctx.designSaves || 0) > (base.designSaves || 0) }
     ],
     final: { id: "done", title: "Design saved!", text: "Your new reports will use this certificate." }
+  },
+  "cert-add-text": {
+    id: "cert-add-text",
+    title: "Add a text box",
+    description: "Put your own words anywhere on the certificate.",
+    minutes: 1,
+    group: "certificate",
+    steps: [
+      ...openCertificateEditor,
+      { id: "text-tool", target: '[data-certificate-tool="text"]', title: "Open Text", text: "Click Text on the left.", done: (ctx, base) => ctx.tool === "text" || (ctx.textBoxCount || 0) > (base.textBoxCount || 0) },
+      { id: "text-add", target: '[data-action="add-certificate-text"]', title: "Add a text box", text: "Click Add Text Box.", done: (ctx, base) => (ctx.textBoxCount || 0) > (base.textBoxCount || 0) },
+      { id: "text-type", target: [".report-overlay-item.is-selected", ".certificate-editor-stage .template-report-shell"], title: "Type your words", text: "Double-click the new box and type. Drag it to move it, or pull a corner to make it bigger.", next: true },
+      { id: "text-style", target: ".certificate-reference-toolbar", title: "Change the look", text: "Use this bar to change the font, size, colour, bold, italic or underline.", next: true },
+      saveDesignStep
+    ],
+    final: { id: "done", title: "Text box added!", text: "Your new words will show on every new certificate." }
+  },
+  "cert-change-words": {
+    id: "cert-change-words",
+    title: "Change the words",
+    description: "Edit any heading or words already on the certificate.",
+    minutes: 1,
+    group: "certificate",
+    steps: [
+      ...openCertificateEditor,
+      { id: "words-edit", target: ".certificate-editor-stage .template-report-shell", title: "Double-click the words", text: "Double-click any heading or words on the certificate. Type your new words, then click outside the box.", next: true },
+      { id: "words-style", target: ".certificate-reference-toolbar", title: "Change the look", text: "Click a text first, then use this bar to change its font, size or colour.", next: true },
+      { id: "words-note", target: ".certificate-editor-stage .template-report-shell", title: "Report details fill in by themselves", text: "Boxes like the date, student, coach and lesson notes are filled in from each report. You can still move, resize and style them.", next: true },
+      saveDesignStep
+    ],
+    final: { id: "done", title: "Words changed!", text: "Your new certificates will use these words." }
+  },
+  "cert-upload-design": {
+    id: "cert-upload-design",
+    title: "Upload your own design",
+    description: "Use your own certificate picture as the background.",
+    minutes: 2,
+    group: "certificate",
+    steps: [
+      { id: "cert-page", target: '[data-nav="certificate-design"]', title: "Go to Certificates", text: "Click Certificates in the menu.", done: (ctx, base) => ctx.page === "certificate-design" || (ctx.designCount || 0) > (base.designCount || 0) },
+      { id: "design-gallery", target: '[data-action="studio-gallery"]', title: "Go to Templates", text: "Click Templates at the top.", done: (ctx, base) => ctx.studioView !== "editor" || (ctx.designCount || 0) > (base.designCount || 0) },
+      { id: "design-upload", target: '[data-action="studio-upload-background"]', title: "Upload your design", text: "Click Upload design and pick your certificate picture (PNG or JPG). Best size: 896 × 1200, portrait.", done: (ctx, base) => (ctx.designCount || 0) > (base.designCount || 0) },
+      { id: "design-arrange", target: ".certificate-editor-stage .template-report-shell", title: "Fit the boxes to your design", text: "Your picture is now the background. Drag the words, photos and QR code to the right places, and pull corners to resize.", next: true },
+      { id: "design-hide", target: '[data-certificate-tool="frames"]', title: "Hide what you don't need", text: "Use Photo frames to hide the student or coach photo, and QR to hide the QR code.", next: true },
+      saveDesignStep
+    ],
+    final: { id: "done", title: "Your design is ready!", text: "Find it any time under Templates → My designs." }
+  },
+  "cert-replace-logo": {
+    id: "cert-replace-logo",
+    title: "Replace the logo",
+    description: "Swap the logo, or any picture, on the certificate.",
+    minutes: 1,
+    group: "certificate",
+    steps: [
+      ...openCertificateEditor,
+      { id: "logo-pick", target: ['[data-overlay-id="brand-logo-art"]', ".certificate-editor-stage .template-report-shell"], title: "Click the logo", text: "Click the logo on the certificate (or any picture you want to change).", done: (ctx, base) => ctx.imageSelected || (ctx.pictureUploads || 0) > (base.pictureUploads || 0) },
+      { id: "logo-replace", target: '[data-action="studio-replace-image"]', title: "Replace it", text: "Click Replace image and pick your logo. A PNG with a clear background looks best.", done: (ctx, base) => (ctx.pictureUploads || 0) > (base.pictureUploads || 0) },
+      { id: "logo-fit", target: [".report-overlay-item.is-selected", ".certificate-editor-stage .template-report-shell"], title: "Move or resize", text: "Drag the logo to move it, or pull a corner to resize it.", next: true },
+      saveDesignStep
+    ],
+    final: { id: "done", title: "Logo replaced!", text: "Your new logo will show on every new certificate." }
   },
   profile: {
     id: "profile",

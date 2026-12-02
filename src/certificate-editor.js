@@ -1,7 +1,7 @@
 // Original certificate editor layout, extended with template and QR tools.
 export function renderCertificateEditor({renderStrip, renderPanel, renderToolbar, renderCanvas}) {
  return `<section class="page certificate-design-page certificate-original-editor certificate-reference-tools active">
- <div class="section-header certificate-design-header"><div class="section-title"><h2>Certificate Design</h2></div><div class="certificate-header-actions"><button class="secondary-btn" data-action="studio-gallery">Templates</button><button class="secondary-btn" data-action="studio-reset-layout">Reset layout</button><button class="primary-btn" data-action="studio-save">Save</button></div></div>
+ <div class="section-header certificate-design-header"><div class="section-title"><h2>Certificate Design</h2></div><div class="certificate-header-actions"><button class="secondary-btn studio-help-btn" data-action="studio-help" aria-label="How to use Certificate Design">? How to</button><button class="secondary-btn" data-action="studio-gallery">Templates</button><button class="secondary-btn" data-action="studio-reset-layout">Reset layout</button><button class="primary-btn" data-action="studio-save">Save</button></div></div>
  <div class="certificate-editor-workspace">${renderStrip()}<aside class="certificate-editor-rail">${renderPanel()}</aside><div class="certificate-editor-main">${renderToolbar()}<main class="certificate-editor-stage">${renderCanvas()}</main></div></div>
  <input type="file" id="studioBackgroundUpload" accept="image/png,image/jpeg,image/webp" class="hidden"><input type="file" id="studioPictureUpload" accept="image/png,image/jpeg,image/webp" class="hidden"><div id="studioToast" class="certificate-editor-status" role="status" aria-live="polite"></div>
  </section>`;
@@ -19,6 +19,10 @@ export function renderCertificateEditorToolbar({layout, selectedId}) {
  const font=target?.fontFamily||'Arial';
  const size=Number((Number(target?.fontSize)||2.7).toFixed(1));
  const color=/^#[0-9a-f]{6}$/i.test(target?.color||'')?target.color:'#111111';
+ // Pictures (logo, artwork, photos): a Replace button instead of text controls.
+ if(!text && layer && ['image','photo'].includes(layer.type) && layer.id!=='qr'){
+  return `<div class="report-layout-toolbar certificate-reference-toolbar certificate-image-toolbar" role="toolbar" aria-label="Picture"><span class="toolbar-image-name">${String(layer.name||'Picture').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}</span><button type="button" class="primary-btn toolbar-replace-image" data-action="studio-replace-image"${layer.locked?' disabled':''}>Replace image</button></div>`;
+ }
  return `<div class="report-layout-toolbar certificate-reference-toolbar ${text?'':'is-empty'}" role="toolbar" aria-label="Text formatting">${text?`
  <label class="toolbar-font"><span class="sr-only">Font</span><select data-layout-font aria-label="Font"${disabled}>${['Arial','Kalam','Outfit','Montserrat','Lato','Georgia','Cinzel Decorative'].map(f=>`<option ${font===f?'selected':''}>${f}</option>`).join('')}</select></label>
  <div class="toolbar-font-stepper" aria-label="Font size"><button type="button" data-font-step="-0.1" aria-label="Decrease font size"${disabled}>−</button><input type="number" min="0.6" max="8" step="0.1" data-layout-size value="${size}" aria-label="Font size"${disabled}><button type="button" data-font-step="0.1" aria-label="Increase font size"${disabled}>+</button></div>

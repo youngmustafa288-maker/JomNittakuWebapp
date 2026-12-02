@@ -225,6 +225,23 @@ export function initApp(config = {}) {
       ? createReportDriveRepository(body => invokePrivileged("google-drive-oauth", body))
       : null;
     const reportLocalStore = supabase && typeof indexedDB !== "undefined" ? createIndexedDbReportStore(indexedDB) : null;
+    // Coach data (students, photos, certificate design) lives in the coach's
+    // own Google Drive. Modes: "unknown" before the first load, "drive" when
+    // it works, "needs-drive" when the coach hasn't connected Drive yet,
+    // "drive-error" when Drive couldn't be reached, and "legacy" when the
+    // server hasn't been updated yet (data stays in the database as before).
+    let driveDataMode = "unknown";
+    let driveDataError = "";
+    let driveDataInfo = { lastBackupAt: "", folderUrl: "" };
+    let driveDesignLayout = null;
+    let driveDesignOwner = "";
+    let driveMigrationRunning = false;
+    // Moving old data runs at most once per sign-in, so an error can't loop.
+    let driveMigrationTried = false;
+    let driveDataPromise = null;
+    let driveDataLoading = false;
+    let driveBackupStarted = false;
+    let isBackingUp = false;
     let state = createInitialState();
     state.centreProfile = getCentreProfile();
     let wizardDraftId = null;
@@ -843,7 +860,10 @@ export function initApp(config = {}) {
               order: link.order || index + 1
             }))
           : DEFAULT_COACH_LINKS.map(link => ({ ...link }))
-        , reportLayout: normalizeReportLayout(coach.reportLayout || coach.report_layout)
+        , reportLayout: normalizeReportLayout(
+          driveDataMode === "drive" && driveDesignLayout && coach.id && coach.id === driveDesignOwner
+            ? driveDesignLayout
+            : coach.reportLayout || coach.report_layout)
       };
     }
 
@@ -1555,6 +1575,24 @@ export function initApp(config = {}) {
 
     async function refreshStudentsFromSupabase() {
       if (!supabase || !state.auth.userId) return;
+      if (state.auth.role === "coach" && !isCertificatePreview && driveDataMode !== "legacy") {
+        // Drive is slower than the database, so it loads in the background and
+        // never holds up the first screen.
+        if (!driveDataPromise) {
+          const userId = state.auth.userId;
+          driveDataLoading = true;
+          driveDataPromise = loadCoachDriveData()
+            .catch(() => false)
+            .then(async loaded => {
+              driveDataPromise = null;
+              driveDataLoading = false;
+              if (state.auth.userId !== userId) return;
+              if (!loaded && driveDataMode === "legacy") await refreshStudentsFromSupabase();
+              if (authReady) render();
+            });
+        }
+        if (driveDataMode === "drive") return;
+      }
       const query = supabase.from("students").select("*").order("created_at", { ascending: true });
       const { data, error } = state.auth.role === "admin" || state.auth.role === "centre_admin"
         ? await query
@@ -1563,6 +1601,117 @@ export function initApp(config = {}) {
       const students = data.map(normalizeStudent);
       state.students = students.filter(student => student.status !== "Deleted");
       deletedStudents = students.filter(student => student.status === "Deleted");
+    }
+
+    // Is this error from a server that doesn't have the Drive data actions yet,
+    // or an account the Drive service doesn't treat as a coach?
+    function isLegacyDriveDataError(error) {
+      return /Unknown coach Drive action|coach membership required|Centre membership required/i.test(error?.message || "");
+    }
+
+    function resetDriveDataState() {
+      driveDataMode = "unknown";
+      driveDataError = "";
+      driveDataInfo = { lastBackupAt: "", folderUrl: "" };
+      driveDesignLayout = null;
+      driveDesignOwner = "";
+      driveMigrationTried = false;
+      driveBackupStarted = false;
+    }
+
+    function setStudentsFromList(list) {
+      const createdAt = student => String(student.createdAt || student.created_at || "");
+      const students = list.map(normalizeStudent).sort((a, b) => createdAt(a).localeCompare(createdAt(b)));
+      state.students = students.filter(student => student.status !== "Deleted");
+      deletedStudents = students.filter(student => student.status === "Deleted");
+    }
+
+    // Loads students and the certificate design from the coach's Drive.
+    // Returns false when the old database copy should be shown instead.
+    async function loadCoachDriveData() {
+      if (driveDataMode === "legacy") return false;
+      if (driveMigrationRunning) return true;
+      try {
+        const userId = state.auth.userId;
+        const result = await invokePrivileged("google-drive-oauth", { action: "data-load", centre_id: state.auth.centreId });
+        if (state.auth.userId !== userId) return true;
+        driveDataMode = "drive";
+        driveDataError = "";
+        driveDataInfo = { lastBackupAt: result.last_backup_at || "", folderUrl: result.folder_url || "" };
+        let list = Array.isArray(result.students) ? result.students : [];
+        if (result.migration_pending) {
+          // Until everything is moved, also show students still in the database.
+          const { data } = await supabase.from("students").select("*").eq("coach_id", state.auth.userId);
+          const inDrive = new Set(list.map(student => student.id));
+          list = [...list, ...(Array.isArray(data) ? data.filter(student => !inDrive.has(student.id)) : [])];
+        }
+        setStudentsFromList(list);
+        applyDriveDesign(result.design || null);
+        if (result.migration_pending) runDriveDataMigration();
+        else maybeRunDriveBackup();
+        return true;
+      } catch (error) {
+        if (error?.code === "DRIVE_NOT_CONNECTED") { driveDataMode = "needs-drive"; driveDataError = ""; return false; }
+        if (isLegacyDriveDataError(error)) { driveDataMode = "legacy"; return false; }
+        console.warn("Unable to load students from Google Drive", error);
+        driveDataMode = "drive-error";
+        driveDataError = error?.message || "Google Drive could not be reached.";
+        return false;
+      }
+    }
+
+    function applyDriveDesign(design) {
+      driveDesignOwner = state.auth.userId || "";
+      driveDesignLayout = design && typeof design === "object" ? structuredClone(design) : null;
+      if (!driveDesignLayout) return;
+      const coach = state.coaches.find(item => item.id === driveDesignOwner);
+      if (coach) coach.reportLayout = normalizeReportLayout(structuredClone(driveDesignLayout));
+    }
+
+    // Moves students, photos and the certificate design from the database
+    // into the coach's Drive, a few at a time. Safe to run again.
+    async function runDriveDataMigration() {
+      if (driveMigrationRunning || driveMigrationTried || driveDataMode !== "drive") return;
+      driveMigrationRunning = true;
+      driveMigrationTried = true;
+      render();
+      try {
+        for (let round = 0; round < 500; round += 1) {
+          const result = await invokePrivileged("google-drive-oauth", { action: "data-migrate", centre_id: state.auth.centreId });
+          if (result?.done) break;
+        }
+      } catch (error) {
+        console.warn("Unable to move data to Google Drive", error);
+        driveDataError = `Some students couldn't be moved to your Google Drive yet: ${error?.message || "please try again"}`;
+      }
+      driveMigrationRunning = false;
+      await loadCoachDriveData();
+      await refreshCoachesFromSupabase().catch(() => {});
+      render();
+    }
+
+    async function maybeRunDriveBackup(force = false) {
+      if (driveDataMode !== "drive" || (!force && driveBackupStarted)) return;
+      const last = Date.parse(driveDataInfo.lastBackupAt || "");
+      if (!force && Number.isFinite(last) && Date.now() - last < 24 * 60 * 60 * 1000) return;
+      driveBackupStarted = true;
+      isBackingUp = true;
+      if (force) render();
+      try {
+        const result = await invokePrivileged("google-drive-oauth", { action: "backup-run", centre_id: state.auth.centreId, force });
+        if (result?.last_backup_at) driveDataInfo.lastBackupAt = result.last_backup_at;
+      } catch (error) {
+        console.warn("Backup failed", error);
+        if (force) alert(error?.message || "The backup could not be made. Please try again.");
+      }
+      isBackingUp = false;
+      if (force || state.ui.page === "centre-settings") render();
+    }
+
+    async function saveDriveDesign(layout) {
+      await invokePrivileged("google-drive-oauth", { action: "design-save", centre_id: state.auth.centreId, layout });
+      driveDesignOwner = state.auth.userId || "";
+      driveDesignLayout = structuredClone(layout);
     }
 
     async function refreshCoachAccountCount() {
@@ -2316,6 +2465,7 @@ export function initApp(config = {}) {
         state.coaches = [coach, ...state.coaches.filter(item => item.id !== coach.id)];
       }
       if (previousUserId && (previousUserId !== user.id || previousCentreId !== centreId)) {
+        resetDriveDataState();
         invalidateReportReads();
         state.reports = [];
         state.reportDrafts = {};
@@ -2486,6 +2636,7 @@ export function initApp(config = {}) {
     }
 
     async function logout() {
+      resetDriveDataState();
       firstReportTourInstance?.stop();
       // The setup reminder comes back on the next login.
       setupCardDismissed = false;
@@ -3081,6 +3232,7 @@ export function initApp(config = {}) {
 
       return `
         <section class="page ${state.ui.page === "students" ? "active" : ""}">
+          ${renderStudentsDriveNotice()}
           <div class="table-card">
             <div class="table-topline">
               <div class="section-title">
@@ -4103,6 +4255,7 @@ export function initApp(config = {}) {
               <button class="primary-btn" type="button" data-action="save-centre-profile">Save</button>
             </div>
           </div>
+          ${isCoach ? renderDriveDataSettingsCard() : ""}
           ${isCoach ? `<div class="profile-card centre-settings-card legal-settings-card" style="margin-top:16px;">
             <div class="section-title"><h2>Terms and privacy</h2><p>How the app works and how we look after your data.</p></div>
             <div class="profile-actions"><a class="secondary-btn" href="/terms" target="_blank" rel="noopener">Terms and Conditions</a><a class="secondary-btn" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></div>
@@ -5271,6 +5424,12 @@ export function initApp(config = {}) {
       if (action === "sign-in") return signIn();
       if (action === "logout") return logout();
       if (action === "legal-accept") return acceptLegalTerms();
+      if (action === "backup-now") return maybeRunDriveBackup(true);
+      if (action === "retry-drive-data") return (async () => {
+        if (driveDataMode === "drive-error") driveDataMode = "unknown";
+        await refreshStudentsFromSupabase();
+        render();
+      })();
       if (action === "toggle-avatar-menu") {
         state.ui.avatarMenuOpen = !state.ui.avatarMenuOpen;
         persist();
@@ -6495,11 +6654,58 @@ export function initApp(config = {}) {
       }
     }
 
+    // Shrinks big photos before they go to Drive so they load fast.
+    // Certificate images keep transparency (PNG); student photos become JPEG.
+    async function imageFileForDrive(file, kind) {
+      const readAsDataUrl = blob => new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error("Unable to read this image."));
+        reader.readAsDataURL(blob);
+      });
+      if (file.type === "image/gif") return readAsDataUrl(file);
+      const maxSide = kind === "student" ? 1000 : 2000;
+      try {
+        const bitmap = await createImageBitmap(file);
+        const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+        const keepOriginal = scale === 1 && file.size <= 1.5 * 1024 * 1024 && /^image\/(png|jpeg|webp)$/.test(file.type);
+        if (keepOriginal) { bitmap.close?.(); return readAsDataUrl(file); }
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close?.();
+        const type = kind === "student" || file.type === "image/jpeg" ? "image/jpeg" : "image/png";
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, type, 0.86));
+        return readAsDataUrl(blob || file);
+      } catch {
+        return readAsDataUrl(file);
+      }
+    }
+
     async function uploadProfileImage(file, kind, recordId) {
       if (isCertificatePreview) return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error("Unable to read this image."));reader.readAsDataURL(file);});
       if (!supabase) throw new Error("Supabase is not configured.");
       if (!file.type.startsWith("image/")) throw new Error("Choose an image file.");
       if (file.size > 5 * 1024 * 1024) throw new Error("Images must be 5 MB or smaller.");
+      if (["student", "certificate"].includes(kind) && state.auth.role === "coach" && driveDataMode !== "legacy") {
+        if (driveDataMode === "needs-drive" && kind === "student") throw new Error("Connect your Google Drive first (in Settings). Student photos are saved in your own Drive.");
+        if (driveDataMode !== "needs-drive") {
+          try {
+            const dataUrl = await imageFileForDrive(file, kind);
+            const result = await invokePrivileged("google-drive-oauth", { action: "image-upload", centre_id: state.auth.centreId, kind, name: file.name || kind, data_url: dataUrl });
+            if (!result?.url) throw new Error("The image could not be saved to Google Drive.");
+            return result.url;
+          } catch (error) {
+            if (error?.code === "DRIVE_NOT_CONNECTED") {
+              driveDataMode = "needs-drive";
+              if (kind === "student") throw new Error("Connect your Google Drive first (in Settings). Student photos are saved in your own Drive.");
+            } else if (isLegacyDriveDataError(error)) {
+              driveDataMode = "legacy";
+            } else throw error;
+          }
+        }
+      }
       const extension = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
       const path = `${kind}/${recordId}-${Date.now()}.${extension}`;
       const { error } = await supabase.storage.from(PROFILE_IMAGE_BUCKET).upload(path, file, {
@@ -6786,6 +6992,40 @@ export function initApp(config = {}) {
       return pendingSetupItems(coach, { driveStatus, studentCount: state.students.filter(student => student.coachId === coach.id).length });
     }
 
+    function formatBackupTime(value) {
+      const time = Date.parse(value || "");
+      if (!Number.isFinite(time)) return "No backup yet";
+      return new Date(time).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+    }
+
+    function renderDriveDataSettingsCard() {
+      if (driveDataMode === "legacy" || driveDataMode === "unknown") return "";
+      if (driveDataMode === "needs-drive") {
+        return `<div class="profile-card centre-settings-card drive-data-card" style="margin-top:16px;">
+          <div class="section-title"><h2>My data and backups</h2><p>Your students, photos and certificate designs are saved in your own Google Drive. Connect Google Drive above to start.</p></div>
+        </div>`;
+      }
+      return `<div class="profile-card centre-settings-card drive-data-card" style="margin-top:16px;">
+        <div class="section-title"><h2>My data and backups</h2><p>Your students, photos and certificate designs are saved in your own Google Drive. A backup is made there automatically once a day.</p></div>
+        ${driveMigrationRunning ? `<p class="report-drive-notice" role="status">Moving your students to your Google Drive…</p>` : ""}
+        ${driveDataError ? `<p class="report-drive-notice is-error" role="alert">${escapeHtml(driveDataError)}</p>` : ""}
+        <p class="muted drive-backup-time">Last backup: <strong>${escapeHtml(isBackingUp ? "Backing up…" : formatBackupTime(driveDataInfo.lastBackupAt))}</strong></p>
+        <div class="profile-actions">
+          <button class="secondary-btn" type="button" data-action="backup-now" ${isBackingUp || driveDataMode !== "drive" ? "disabled" : ""}>${isBackingUp ? "Backing up…" : "Back up now"}</button>
+          ${driveDataInfo.folderUrl ? `<a class="secondary-btn" href="${escapeHtml(driveDataInfo.folderUrl)}" target="_blank" rel="noopener">Open my Drive folder</a>` : ""}
+        </div>
+      </div>`;
+    }
+
+    function renderStudentsDriveNotice() {
+      if (state.auth.role !== "coach") return "";
+      if (driveMigrationRunning) return `<p class="report-drive-notice" role="status">Moving your students to your Google Drive… This only happens once.</p>`;
+      if (driveDataLoading && driveDataMode !== "drive") return `<p class="report-drive-notice" role="status">Loading your students from Google Drive…</p>`;
+      if (driveDataMode === "needs-drive") return `<p class="report-drive-notice is-error" role="alert">Your students are saved in your own Google Drive. Connect Google Drive to add students. <button class="secondary-btn" type="button" data-nav="centre-settings">Go to Settings</button></p>`;
+      if (driveDataMode === "drive-error") return `<p class="report-drive-notice is-error" role="alert">Couldn't load your students from Google Drive. ${escapeHtml(driveDataError)} <button class="secondary-btn" type="button" data-action="retry-drive-data">Try again</button></p>`;
+      return "";
+    }
+
     function renderSetupGuideSettingsCard() {
       if (!getOnboardingCoach()) return "";
       const items = getSetupItems();
@@ -6838,6 +7078,11 @@ export function initApp(config = {}) {
 
     async function saveCoachRecord(coach) {
       if (!supabase) throw new Error("Supabase is not configured.");
+      const designInDrive = driveDataMode === "drive" && coach.id === state.auth.userId;
+      if (designInDrive) {
+        const layout = coach.reportLayout || DEFAULT_REPORT_LAYOUT;
+        if (JSON.stringify(layout) !== JSON.stringify(driveDesignLayout)) await saveDriveDesign(layout);
+      }
       const { data, error } = await supabase
         .from("coaches")
         .update({
@@ -6851,7 +7096,7 @@ export function initApp(config = {}) {
           bio: coach.bio || "",
           photo: coach.photo || "",
           links: Array.isArray(coach.links) ? coach.links : [],
-          report_layout: coach.reportLayout || DEFAULT_REPORT_LAYOUT
+          ...(designInDrive ? {} : { report_layout: coach.reportLayout || DEFAULT_REPORT_LAYOUT })
         })
         .eq("id", coach.id)
         .select("*")
@@ -6862,6 +7107,29 @@ export function initApp(config = {}) {
 
     async function saveStudentRecord(student) {
       if (!supabase) throw new Error("Supabase is not configured.");
+      if (state.auth.role === "coach" && driveDataMode !== "legacy") {
+        if (driveDataMode === "needs-drive") throw new Error("Connect your Google Drive first (in Settings). Your students are saved in your own Drive.");
+        try {
+          const result = await invokePrivileged("google-drive-oauth", {
+            action: "student-save",
+            centre_id: state.auth.centreId,
+            student: {
+              id: student.id, name: student.name, lessons: Number(student.lessons) || 0, parentHp: student.parentHp || "",
+              photo: student.photo || "", status: student.status || "Active", age: student.age || "", centre: student.centre || "",
+              createdAt: student.createdAt || student.created_at || ""
+            }
+          });
+          if (driveDataMode !== "drive") { driveDataMode = "drive"; driveDataError = ""; }
+          return normalizeStudent(result.student);
+        } catch (error) {
+          if (error?.code === "DRIVE_NOT_CONNECTED") {
+            driveDataMode = "needs-drive";
+            throw new Error("Connect your Google Drive first (in Settings). Your students are saved in your own Drive.");
+          }
+          if (!isLegacyDriveDataError(error)) throw error;
+          driveDataMode = "legacy";
+        }
+      }
       const { data, error } = await supabase
         .from("students")
         .upsert({

@@ -194,7 +194,7 @@ The browser keeps a `driveDataMode` for the signed-in coach:
 
 Certificate Design (studio) lets coaches pick Classic, Performance or Heritage, move and resize every layer, edit headings, and upload images. The design is saved to `Settings/certificate-design.json` in Drive.
 
-Help inside Certificate Design: the **? How to** button (gallery and editor) opens four pointer guides — Add a text box, Change the words, Replace the logo, Upload your own design. They are tours in `src/first-report-tour.js` (`cert-*` ids) and also appear on the Tutorials page. Selecting a picture on the certificate shows a **Replace image** button in the toolbar.
+Help inside Certificate Design: the **? How to** button (gallery and editor) opens four pointer guides — Add a text box, Change the words, Replace the logo, Upload your own design. They are tours in `src/first-report-tour.js` (`cert-*` ids) and also appear on the Tutorials page. Selecting a picture on the certificate shows a **Replace image** button in the toolbar. Picking a guide first plays a short silent video from `public/guides/<guide-id>-phone.mp4` (screens up to 860 px wide) or `-computer.mp4`, then **Show me step by step** starts the pointer guide.
 
 ## 10. Deploying a change
 

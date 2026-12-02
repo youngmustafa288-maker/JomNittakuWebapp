@@ -510,6 +510,8 @@ export function initApp(config = {}) {
     let studioView = "templates";
     let studioFilter = "all";
     let studioHelpOpen = false;
+    // The guide picked in the How to panel (shows its video first).
+    let studioHelpGuide = "";
     let studioPreview = false;
     let studioZoom = 70;
     let studioPictureTarget = "";
@@ -727,7 +729,9 @@ export function initApp(config = {}) {
         if(action==='studio-delete-design')return deleteSavedDesign(trigger?.dataset.designId || '');
         if(action==='studio-gallery'){studioView='templates';studioPreview=false;return render();}
         if(action==='studio-editor'){studioView='editor';return render();}
-        if(action==='studio-help'){studioHelpOpen=!studioHelpOpen;return render();}
+        if(action==='studio-help'){studioHelpOpen=!studioHelpOpen;studioHelpGuide='';return render();}
+        if(action==='studio-help-guide'){studioHelpGuide=trigger?.dataset.tour||'';return render();}
+        if(action==='studio-help-back'){studioHelpGuide='';return render();}
         if(action==='studio-replace-image'){
           if(!selectedReportOverlay||selectedReportOverlay==='qr')return studioToast('Click a picture on the certificate first.');
           studioPictureTarget=selectedReportOverlay;return document.getElementById('studioPictureUpload')?.click();
@@ -3543,13 +3547,25 @@ export function initApp(config = {}) {
     function certificateGuides() { return ["cert-add-text", "cert-change-words", "cert-replace-logo", "cert-upload-design"]; }
     function renderStudioHelp() {
       if (!studioHelpOpen) return "";
+      const guide = studioHelpGuide && certificateGuides().includes(studioHelpGuide) ? TOURS[studioHelpGuide] : null;
+      if (guide) {
+        // Phone-shaped clip on small screens, computer clip on big ones.
+        const phone = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 860px)").matches;
+        const src = `/guides/${guide.id}-${phone ? "phone" : "computer"}.mp4`;
+        return `<div class="studio-help-backdrop" data-action="studio-help"></div>
+        <div class="studio-help-panel studio-help-video-panel" role="dialog" aria-modal="true" aria-labelledby="studioHelpTitle">
+          <div class="studio-help-head"><button type="button" class="studio-help-back" data-action="studio-help-back" aria-label="Back to all guides">‹ Back</button><h3 id="studioHelpTitle">${escapeHtml(guide.title)}</h3><button type="button" class="studio-help-close" data-action="studio-help" aria-label="Close">×</button></div>
+          <video class="studio-help-video ${phone ? "is-phone" : ""}" src="${src}" autoplay muted loop playsinline preload="auto" aria-label="Video: ${escapeHtml(guide.title)}"></video>
+          <div class="studio-help-actions"><button type="button" class="primary-btn" data-action="start-tour" data-tour="${guide.id}">Show me step by step</button></div>
+        </div>`;
+      }
       return `<div class="studio-help-backdrop" data-action="studio-help"></div>
         <div class="studio-help-panel" role="dialog" aria-modal="true" aria-labelledby="studioHelpTitle">
           <div class="studio-help-head"><h3 id="studioHelpTitle">How to use Certificate Design</h3><button type="button" class="studio-help-close" data-action="studio-help" aria-label="Close">×</button></div>
-          <p class="muted">Pick a guide. A pointer shows you where to click, one step at a time.</p>
+          <p class="muted">Pick a guide to watch a short video, then try it step by step.</p>
           <div class="studio-help-list">${certificateGuides().map(id => {
             const tour = TOURS[id];
-            return `<button type="button" class="studio-help-item" data-action="start-tour" data-tour="${id}"><strong>${escapeHtml(tour.title)}</strong><span>${escapeHtml(tour.description)}</span><small>About ${tour.minutes} min</small></button>`;
+            return `<button type="button" class="studio-help-item" data-action="studio-help-guide" data-tour="${id}"><strong>${escapeHtml(tour.title)}</strong><span>${escapeHtml(tour.description)}</span><small>▶ Watch · About ${tour.minutes} min</small></button>`;
           }).join("")}</div>
           <p class="studio-help-tips"><strong>Quick tips:</strong> double-click words to edit them · drag to move · pull a corner to resize · click Save when you're done.</p>
         </div>`;
@@ -5342,6 +5358,7 @@ export function initApp(config = {}) {
       if (action === "first-report-tour") return startFirstReportTour();
       if (action === "start-tour") {
         studioHelpOpen = false;
+        studioHelpGuide = "";
         getFirstReportTour().start(event.currentTarget.dataset.tour);
         render();
         return;

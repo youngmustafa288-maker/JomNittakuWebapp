@@ -38,7 +38,7 @@ public/certificate-layers/report-title-art.png
 public/certificate-layers/certification-badge.png
 supabase/functions/google-drive-oauth/index.ts
 supabase/migrations/20261026_000018_coach_drive_connections.sql
-architecture.md
+Architecture.md
 ```
 
 ## Install in VS Code (PowerShell)
@@ -53,7 +53,7 @@ architecture.md
    appear in your `git status`):
 
 ```powershell
-git add -- src/legacy-app.js src/report-drive.js src/styles.css architecture.md public/certificate-layers/brand-name.png public/certificate-layers/brand-subtitle.png public/certificate-layers/brand-tagline.png public/certificate-layers/report-title-art.png public/certificate-layers/certification-badge.png supabase/functions/google-drive-oauth/index.ts supabase/migrations/20261026_000018_coach_drive_connections.sql
+git add -- src/legacy-app.js src/report-drive.js src/styles.css Architecture.md public/certificate-layers/brand-name.png public/certificate-layers/brand-subtitle.png public/certificate-layers/brand-tagline.png public/certificate-layers/report-title-art.png public/certificate-layers/certification-badge.png supabase/functions/google-drive-oauth/index.ts supabase/migrations/20261026_000018_coach_drive_connections.sql
 git commit -m "Combine coach Drive and certificate editor updates"
 git push origin main
 ```

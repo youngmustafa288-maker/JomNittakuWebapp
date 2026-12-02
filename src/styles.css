@@ -3022,3 +3022,12 @@
     .studio-help-video.is-phone { max-height: 64vh; }
     .studio-help-actions { display: flex; justify-content: center; }
     .studio-help-actions .primary-btn { min-height: 46px; padding: 0 20px; }
+
+    /* Redraws of the same page don't replay entrance animations (no flicker).
+       A negative delay jumps one-time animations straight to their end;
+       looping ones keep looping. Newly opened windows still animate. */
+    #app.is-redraw *:not(.anim-fresh, .anim-fresh *),
+    #app.is-redraw *:not(.anim-fresh, .anim-fresh *)::before,
+    #app.is-redraw *:not(.anim-fresh, .anim-fresh *)::after { animation-delay: -60s !important; }
+    .wizard-step:not(.is-clickable):not(.active) { cursor: default; }
+    .wizard-step:not(.is-clickable):not(.active):not(.done) { opacity: .72; }

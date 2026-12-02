@@ -1701,8 +1701,6 @@
     .centre-lock-modal .login-form .primary-btn,
     .centre-lock-modal .login-form .ghost-btn { width:100%; }
 
-    .whatsapp-share-btn { border-color: #25d366; color: #118c3b; }
-    .whatsapp-share-btn:hover { background: #eafbf0; border-color: #1fbd5b; }
 
     .certificate-logo-dropzone {
       display: flex;

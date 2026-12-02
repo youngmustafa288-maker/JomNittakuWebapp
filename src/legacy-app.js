@@ -3171,8 +3171,6 @@ export function initApp(config = {}) {
                   ${reportPdfError ? `<p class="report-drive-notice is-error" role="alert">${escapeHtml(reportPdfError)}</p><button class="secondary-btn" data-action="retry-report-pdf">Retry Drive PDF save</button>` : ""}
                   ${state.auth.role === "coach" && !report.certificateDesign ? `<button class="secondary-btn" data-action="toggle-report-layout">${reportLayoutEditing ? "Done Editing" : "Edit Layout"}</button>` : ""}
                   <button class="primary-btn" data-action="download-report-pdf">Download PDF</button>
-                  <button class="secondary-btn" data-action="download-report-png">Export PNG</button>
-                  <button class="secondary-btn whatsapp-share-btn" data-action="share-report-whatsapp" aria-label="Share report to WhatsApp">Share to WhatsApp</button>
                 </div>
               </div>
               ${reportLayoutEditing ? renderReportLayoutToolbar(coach) : ""}
@@ -5221,12 +5219,10 @@ export function initApp(config = {}) {
       }
       if (action === "close-report-view") return navigate("reports");
       if (action === "download-report-pdf") return downloadReportPdf();
-      if (action === "download-report-png") return downloadReportPng();
       if (action === "retry-report-pdf") {
         const report = state.reports.find(item => item.id === state.ui.reportViewId);
         if (report) return syncReportToDrive(report);
       }
-      if (action === "share-report-whatsapp") return shareReportToWhatsApp();
       if (action === "replace-certificate-logo") return triggerCertificateLogoUpload();
       if (action === "save-report-layout") {
         const coach = getCurrentCoach();
@@ -6376,13 +6372,6 @@ export function initApp(config = {}) {
       downloadBlob(pdf.output("blob"), `${report.ref || report.id}-training-report.pdf`);
     }
 
-    async function downloadReportPng() {
-      const report = state.reports.find(item => item.id === state.ui.reportViewId) || getCertificateDesignPreviewReport(getCurrentCoach());
-      if (!report) return;
-      const canvas = await renderReportCanvas();
-      canvas.toBlob(blob => { if (blob) downloadBlob(blob, `${report.ref || report.id}-training-report.png`); }, "image/png");
-    }
-
     function triggerStudentUpload(studentId) {
       const input = document.getElementById("hiddenStudentUpload");
       if (!input) return;
@@ -6422,15 +6411,6 @@ export function initApp(config = {}) {
       } catch (error) {
         alert(error.message || "Unable to replace logo.");
       }
-    }
-
-    function shareReportToWhatsApp() {
-      const report = state.reports.find(item => item.id === state.ui.reportViewId);
-      if (!report) return;
-      const student = getStudentById(report.studentId);
-      const coach = getCoachById(report.coachId);
-      const text = `Training report ${report.ref || report.id}\nStudent: ${student?.name || "Student"}\nLesson ${report.lessonNumber} · ${formatDate(report.date)}\nCoach: ${coach?.name || "Coach"}\n${window.location.origin}/reports`;
-      window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
     }
 
     async function uploadProfileImage(file, kind, recordId) {

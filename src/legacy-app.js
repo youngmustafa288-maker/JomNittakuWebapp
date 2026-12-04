@@ -323,12 +323,17 @@ export function initApp(config = {}) {
     // Terms and Privacy Policy version (see public/terms.html and
     // public/privacy.html). Change it when the text changes in an important
     // way: every coach is asked to agree again on their next visit.
-    const LEGAL_VERSION = "2026-12-02";
+    const LEGAL_VERSION = "2026-12-04";
     // True when the signed-in coach hasn't agreed to LEGAL_VERSION yet.
     let legalNeedsAcceptance = false;
     // True when they agreed to an older version (so the screen says "updated").
     let legalAcceptedBefore = false;
     let legalAcceptError = "";
+    // The Terms and Privacy text shown inside the agree screen, and whether
+    // the coach has scrolled to the end of it (only then can they accept).
+    let legalText = "";
+    let legalTextFailed = false;
+    let legalScrolledToEnd = false;
     let isAcceptingLegal = false;
     let requestedCentre = null;
     // True when requestedCentre came from the signed-in account, not the URL.
@@ -2565,8 +2570,8 @@ export function initApp(config = {}) {
     }
 
     async function acceptLegalTerms() {
-      if (!document.getElementById("legalAgree")?.checked) {
-        legalAcceptError = "Please tick the box to agree first.";
+      if (!legalScrolledToEnd) {
+        legalAcceptError = "Please scroll to the end first.";
         return render();
       }
       isAcceptingLegal = true;
@@ -2577,6 +2582,7 @@ export function initApp(config = {}) {
           .upsert({ user_id: state.auth.userId, version: LEGAL_VERSION }, { onConflict: "user_id,version", ignoreDuplicates: true });
         if (error) throw error;
         legalNeedsAcceptance = false;
+        legalScrolledToEnd = false;
       } catch (error) {
         legalAcceptError = error.message || "Couldn't save. Please try again.";
       }
@@ -2588,22 +2594,69 @@ export function initApp(config = {}) {
       return `<a class="${className}" href="/terms" target="_blank" rel="noopener">Terms and Conditions</a> and <a class="${className}" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>`;
     }
 
+    // Loads the Terms and Privacy pages once and keeps their text.
+    async function loadLegalText() {
+      if (legalText) return;
+      try {
+        const pages = await Promise.all(["/terms.html", "/privacy.html"].map(async url => {
+          const response = await fetch(url, { cache: "no-cache" });
+          if (!response.ok) throw new Error(`Could not load ${url}`);
+          const page = new DOMParser().parseFromString(await response.text(), "text/html");
+          const main = page.querySelector("main.legal");
+          main?.querySelectorAll(".legal-back, script, style").forEach(element => element.remove());
+          main?.querySelectorAll("a[href^='http']").forEach(link => { link.target = "_blank"; link.rel = "noopener"; });
+          return main ? main.innerHTML : "";
+        }));
+        legalText = pages.map(html => `<section class="legal-doc">${html}</section>`).join("");
+        legalTextFailed = false;
+      } catch (error) {
+        console.warn("Unable to load Terms text", error);
+        legalTextFailed = true;
+      }
+    }
+
     function renderLegalGate() {
-      const updated = legalAcceptedBefore ? "We've updated our" : "Before you start, please read our";
+      const heading = legalAcceptedBefore ? "We've updated our terms" : "Terms and privacy";
+      const body = legalText
+        || (legalTextFailed
+          ? `<p>Couldn't load the text. Read the ${legalLinks()}, then scroll to the end of this box.</p><div style="height:320px"></div>`
+          : `<p class="muted">Loading…</p>`);
+      const ready = legalScrolledToEnd && !isAcceptingLegal;
       return loginScreen(`
           <div class="login-panel login-card legal-gate">
             ${loginLogoBadge()}
             <div class="login-card-head">
-              <h1>Terms and privacy</h1>
-              <p>${updated} ${legalLinks()}.</p>
+              <h1>${heading}</h1>
+              <p>Please read to the end before you continue.</p>
             </div>
+            <div class="legal-scroll" id="legalScroll" tabindex="0" aria-label="Terms and Conditions and Privacy Policy">${body}</div>
+            <p class="legal-scroll-hint ${legalScrolledToEnd ? "is-done" : ""}" id="legalScrollHint">${legalScrolledToEnd ? "✓ You've read it all" : "↓ Scroll to the end to accept"}</p>
             <div class="login-form">
-              <label class="legal-agree" for="legalAgree"><input id="legalAgree" type="checkbox"> <span>I have read and agree to the Terms and Conditions and Privacy Policy.</span></label>
               ${legalAcceptError ? `<p class="form-error" role="alert">${escapeHtml(legalAcceptError)}</p>` : ""}
-              <button class="primary-btn" type="button" data-action="legal-accept" ${isAcceptingLegal ? "disabled" : ""}>${isAcceptingLegal ? "Saving..." : "Agree and continue"}</button>
+              <button class="primary-btn legal-accept-btn ${ready ? "is-ready" : ""}" id="legalAcceptBtn" type="button" data-action="legal-accept" ${ready ? "" : "disabled"}>${isAcceptingLegal ? "Saving..." : "Accept and continue"}</button>
               <button class="ghost-btn" type="button" data-action="logout">Sign out</button>
             </div>
           </div>`);
+    }
+
+    // Turns the Accept button red once the box is scrolled to the end.
+    function wireLegalGate(savedScrollTop) {
+      const box = document.getElementById("legalScroll");
+      if (!box) return;
+      if (savedScrollTop) box.scrollTop = savedScrollTop;
+      const check = () => {
+        if (legalScrolledToEnd || !legalText && !legalTextFailed) return;
+        if (box.scrollTop + box.clientHeight < box.scrollHeight - 12) return;
+        legalScrolledToEnd = true;
+        legalAcceptError = "";
+        const button = document.getElementById("legalAcceptBtn");
+        if (button && !isAcceptingLegal) { button.disabled = false; button.classList.add("is-ready"); }
+        const hint = document.getElementById("legalScrollHint");
+        if (hint) { hint.textContent = "✓ You've read it all"; hint.classList.add("is-done"); }
+      };
+      box.addEventListener("scroll", check, { passive: true });
+      requestAnimationFrame(check);
+      if (!legalText && !legalTextFailed) loadLegalText().then(() => { if (legalNeedsAcceptance) render(); });
     }
 
     // A brand-new Google account joins the centre whose link it opened, as a
@@ -4648,8 +4701,10 @@ export function initApp(config = {}) {
         return;
       }
       if (state.auth.role === "coach" && legalNeedsAcceptance && !publicCoach && (isMatchingCentreSession || !requestedCentre)) {
+        const legalScrollTop = document.getElementById("legalScroll")?.scrollTop || 0;
         app.innerHTML = renderLegalGate();
         attachEvents();
+        wireLegalGate(legalScrollTop);
         return;
       }
       if (isMatchingCentreSession && !requestedCentre.activated_at) {

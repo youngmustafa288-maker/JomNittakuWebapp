@@ -180,9 +180,9 @@ The browser keeps a `driveDataMode` for the signed-in coach:
 
 ## 8. Terms and Privacy
 
-- Pages: `public/terms.html` and `public/privacy.html` (placeholders in yellow still need the business name, SSM number, address, contact email and fees).
+- Pages: `public/terms.html` and `public/privacy.html`. The agree screen loads both and shows them in a scroll box; **Accept and continue** stays grey until the coach scrolls to the end, then turns red.
 - Linked from the login page and from coach Settings.
-- `LEGAL_VERSION` in `legacy-app.js` (currently `2026-12-02`). A coach without a `legal_acceptances` row for that version sees the "I agree" screen before anything else. Change the version after an important text change to ask everyone again.
+- `LEGAL_VERSION` in `legacy-app.js` (currently `2026-12-04`). A coach without a `legal_acceptances` row for that version sees the "I agree" screen before anything else. Change the version after an important text change to ask everyone again.
 - If the `legal_acceptances` table is missing, nobody is blocked.
 
 ## 9. Reports and certificates

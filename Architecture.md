@@ -180,7 +180,7 @@ The browser keeps a `driveDataMode` for the signed-in coach:
 
 ## 8. Terms and Privacy
 
-- Pages: `public/terms.html` and `public/privacy.html`. The agree screen loads both and shows them in a scroll box; **Accept and continue** stays grey until the coach scrolls to the end, then turns red.
+- Pages: `public/terms.html` and `public/privacy.html`. The **login page** first shows both in a scroll box; **Accept and continue** stays grey until the end is reached, then turns red, and only then do the sign-in options appear. Acceptance is remembered on the device (`localStorage` key `jomnittaku-terms-accepted` = `LEGAL_VERSION`) and saved to `legal_acceptances` after sign-in. A coach who never saw the login page (already signed in, or new device) gets the same box after sign-in.
 - Linked from the login page and from coach Settings.
 - `LEGAL_VERSION` in `legacy-app.js` (currently `2026-12-04`). A coach without a `legal_acceptances` row for that version sees the "I agree" screen before anything else. Change the version after an important text change to ask everyone again.
 - If the `legal_acceptances` table is missing, nobody is blocked.

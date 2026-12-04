@@ -334,6 +334,8 @@ export function initApp(config = {}) {
     let legalText = "";
     let legalTextFailed = false;
     let legalScrolledToEnd = false;
+    // Set when accepted on this page, in case the browser can't remember it.
+    let legalDeviceAcceptedNow = false;
     let isAcceptingLegal = false;
     let requestedCentre = null;
     // True when requestedCentre came from the signed-in account, not the URL.
@@ -2562,7 +2564,14 @@ export function initApp(config = {}) {
         if (error) { console.warn("Unable to check Terms agreement", error); return false; }
         const versions = Array.isArray(data) ? data.map(row => row.version) : [];
         legalAcceptedBefore = versions.length > 0;
-        return !versions.includes(LEGAL_VERSION);
+        if (versions.includes(LEGAL_VERSION)) return false;
+        // Accepted on the login page of this device: save it to the account.
+        if (legalAcceptedOnDevice()) {
+          const { error: saveError } = await supabase.from("legal_acceptances")
+            .upsert({ user_id: userId, version: LEGAL_VERSION }, { onConflict: "user_id,version", ignoreDuplicates: true });
+          if (!saveError) return false;
+        }
+        return true;
       } catch (error) {
         console.warn("Unable to check Terms agreement", error);
         return false;
@@ -2594,6 +2603,24 @@ export function initApp(config = {}) {
       return `<a class="${className}" href="/terms" target="_blank" rel="noopener">Terms and Conditions</a> and <a class="${className}" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>`;
     }
 
+    // The login page shows the Terms first. Accepting is remembered on this
+    // device, so the next sign-in goes straight to the sign-in options.
+    const LEGAL_DEVICE_KEY = "jomnittaku-terms-accepted";
+    function legalAcceptedOnDevice() {
+      try { return window.localStorage.getItem(LEGAL_DEVICE_KEY) === LEGAL_VERSION; } catch { return false; }
+    }
+    function acceptLegalOnDevice() {
+      if (!legalScrolledToEnd) {
+        legalAcceptError = "Please scroll to the end first.";
+        return render();
+      }
+      try { window.localStorage.setItem(LEGAL_DEVICE_KEY, LEGAL_VERSION); } catch { /* still let them sign in */ }
+      legalDeviceAcceptedNow = true;
+      legalScrolledToEnd = false;
+      legalAcceptError = "";
+      render();
+    }
+
     // Loads the Terms and Privacy pages once and keeps their text.
     async function loadLegalText() {
       if (legalText) return;
@@ -2615,8 +2642,9 @@ export function initApp(config = {}) {
       }
     }
 
-    function renderLegalGate() {
-      const heading = legalAcceptedBefore ? "We've updated our terms" : "Terms and privacy";
+    function renderLegalGate(mode = "account") {
+      const beforeSignIn = mode === "login";
+      const heading = beforeSignIn ? escapeHtml(requestedCentre?.name || "JomNittaku") : legalAcceptedBefore ? "We've updated our terms" : "Terms and privacy";
       const body = legalText
         || (legalTextFailed
           ? `<p>Couldn't load the text. Read the ${legalLinks()}, then scroll to the end of this box.</p><div style="height:320px"></div>`
@@ -2627,14 +2655,14 @@ export function initApp(config = {}) {
             ${loginLogoBadge()}
             <div class="login-card-head">
               <h1>${heading}</h1>
-              <p>Please read to the end before you continue.</p>
+              <p>${beforeSignIn ? "Before you sign in, please read our terms to the end." : "Please read to the end before you continue."}</p>
             </div>
             <div class="legal-scroll" id="legalScroll" tabindex="0" aria-label="Terms and Conditions and Privacy Policy">${body}</div>
             <p class="legal-scroll-hint ${legalScrolledToEnd ? "is-done" : ""}" id="legalScrollHint">${legalScrolledToEnd ? "✓ You've read it all" : "↓ Scroll to the end to accept"}</p>
             <div class="login-form">
               ${legalAcceptError ? `<p class="form-error" role="alert">${escapeHtml(legalAcceptError)}</p>` : ""}
-              <button class="primary-btn legal-accept-btn ${ready ? "is-ready" : ""}" id="legalAcceptBtn" type="button" data-action="legal-accept" ${ready ? "" : "disabled"}>${isAcceptingLegal ? "Saving..." : "Accept and continue"}</button>
-              <button class="ghost-btn" type="button" data-action="logout">Sign out</button>
+              <button class="primary-btn legal-accept-btn ${ready ? "is-ready" : ""}" id="legalAcceptBtn" type="button" data-action="${beforeSignIn ? "legal-accept-device" : "legal-accept"}" ${ready ? "" : "disabled"}>${isAcceptingLegal ? "Saving..." : "Accept and continue"}</button>
+              ${beforeSignIn ? "" : `<button class="ghost-btn" type="button" data-action="logout">Sign out</button>`}
             </div>
           </div>`);
     }
@@ -2656,7 +2684,7 @@ export function initApp(config = {}) {
       };
       box.addEventListener("scroll", check, { passive: true });
       requestAnimationFrame(check);
-      if (!legalText && !legalTextFailed) loadLegalText().then(() => { if (legalNeedsAcceptance) render(); });
+      if (!legalText && !legalTextFailed) loadLegalText().then(() => { if (document.getElementById("legalScroll")) render(); });
     }
 
     // A brand-new Google account joins the centre whose link it opened, as a
@@ -2896,6 +2924,7 @@ export function initApp(config = {}) {
     }
 
     function renderLogin() {
+      if (!legalAcceptedOnDevice() && !legalDeviceAcceptedNow) return renderLegalGate("login");
       const name = requestedCentre?.name || "JomNittaku";
       return loginScreen(`
           <div class="login-panel login-card">
@@ -2925,7 +2954,7 @@ export function initApp(config = {}) {
               </div>
               ${loginError ? `<p class="form-error" role="alert">${escapeHtml(loginError)}</p>` : ""}
               <button class="primary-btn" type="submit" ${isSigningIn ? "disabled" : ""}>${isSigningIn ? "Signing in..." : "Sign in"}</button>
-              <p class="login-legal">By continuing, you agree to our ${legalLinks()}.</p>
+              <p class="login-legal">You agreed to our ${legalLinks()}.</p>
             </form>
           </div>`);
     }
@@ -4721,8 +4750,10 @@ export function initApp(config = {}) {
         app.innerHTML = renderCentrePage();
         return;
       }
+      const loginLegalScrollTop = document.getElementById("legalScroll")?.scrollTop || 0;
       app.innerHTML = publicCoach ? renderPublicCoachPage(publicCoach) : state.auth.role ? renderDashboard() : renderLogin();
       markRedraw(app, samePage, openOverlays);
+      if (!publicCoach && !state.auth.role) wireLegalGate(loginLegalScrollTop);
       if (publicCoach) return;
       attachEvents();
       if (savedScroll.size) app.querySelectorAll("*").forEach(el => {
@@ -5569,6 +5600,7 @@ export function initApp(config = {}) {
       if (action === "sign-in") return signIn();
       if (action === "logout") return logout();
       if (action === "legal-accept") return acceptLegalTerms();
+      if (action === "legal-accept-device") return acceptLegalOnDevice();
       if (action === "backup-now") return maybeRunDriveBackup(true);
       if (action === "retry-drive-data") return (async () => {
         if (driveDataMode === "drive-error") driveDataMode = "unknown";

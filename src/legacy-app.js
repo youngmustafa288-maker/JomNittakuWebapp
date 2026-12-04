@@ -323,7 +323,7 @@ export function initApp(config = {}) {
     // Terms and Privacy Policy version (see public/terms.html and
     // public/privacy.html). Change it when the text changes in an important
     // way: every coach is asked to agree again on their next visit.
-    const LEGAL_VERSION = "2026-12-04";
+    const LEGAL_VERSION = "2026-12-04-short";
     // True when the signed-in coach hasn't agreed to LEGAL_VERSION yet.
     let legalNeedsAcceptance = false;
     // True when they agreed to an older version (so the screen says "updated").
@@ -2600,7 +2600,7 @@ export function initApp(config = {}) {
     }
 
     function legalLinks(className = "") {
-      return `<a class="${className}" href="/terms" target="_blank" rel="noopener">Terms and Conditions</a> and <a class="${className}" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>`;
+      return `<a class="${className}" href="/terms" target="_blank" rel="noopener">Terms and Privacy</a>`;
     }
 
     // The login page shows the Terms first. Accepting is remembered on this
@@ -2625,7 +2625,7 @@ export function initApp(config = {}) {
     async function loadLegalText() {
       if (legalText) return;
       try {
-        const pages = await Promise.all(["/terms.html", "/privacy.html"].map(async url => {
+        const pages = await Promise.all(["/terms.html"].map(async url => {
           const response = await fetch(url, { cache: "no-cache" });
           if (!response.ok) throw new Error(`Could not load ${url}`);
           const page = new DOMParser().parseFromString(await response.text(), "text/html");
@@ -2657,7 +2657,7 @@ export function initApp(config = {}) {
               <h1>${heading}</h1>
               <p>${beforeSignIn ? "Before you sign in, please read our terms to the end." : "Please read to the end before you continue."}</p>
             </div>
-            <div class="legal-scroll" id="legalScroll" tabindex="0" aria-label="Terms and Conditions and Privacy Policy">${body}</div>
+            <div class="legal-scroll" id="legalScroll" tabindex="0" aria-label="Terms and Privacy">${body}</div>
             <p class="legal-scroll-hint ${legalScrolledToEnd ? "is-done" : ""}" id="legalScrollHint">${legalScrolledToEnd ? "✓ You've read it all" : "↓ Scroll to the end to accept"}</p>
             <div class="login-form">
               ${legalAcceptError ? `<p class="form-error" role="alert">${escapeHtml(legalAcceptError)}</p>` : ""}
@@ -4406,7 +4406,7 @@ export function initApp(config = {}) {
           ${isCoach ? renderDriveDataSettingsCard() : ""}
           ${isCoach ? `<div class="profile-card centre-settings-card legal-settings-card" style="margin-top:16px;">
             <div class="section-title"><h2>Terms and privacy</h2><p>How the app works and how we look after your data.</p></div>
-            <div class="profile-actions"><a class="secondary-btn" href="/terms" target="_blank" rel="noopener">Terms and Conditions</a><a class="secondary-btn" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></div>
+            <div class="profile-actions"><a class="secondary-btn" href="/terms" target="_blank" rel="noopener">Read Terms and Privacy</a></div>
           </div>` : ""}
         </section>
       `;

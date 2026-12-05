@@ -9,6 +9,7 @@ import { mountSportScene, LOGIN_SPORTS } from "./sport-scenes.js";
 import { cleanLogoFile } from "./logo-cleanup.js";
 import { createGuidedTour, TOURS } from "./first-report-tour.js";
 import { createCoachOnboarding, needsCoachOnboarding, pendingSetupItems, normalizeSkipped, SETUP_ITEM_LABELS, setupItemIcon } from "./coach-onboarding.js";
+import { appNotice, appConfirm } from "./app-dialogs.js";
 
 const BASE_URL = "https://jom-nittaku-webapp.vercel.app";
 const CENTRE_PROFILE_KEY = "centre_profile";
@@ -699,7 +700,7 @@ export function initApp(config = {}) {
       const layout = getReportLayout(coach);
       const design = (layout.designs || []).find(item => item.id === id);
       if (!design) return;
-      if (!window.confirm(`Delete "${design.name}"? This can't be undone. Reports you already made are not affected.`)) return;
+      if (!(await appConfirm({ title: `Delete "${design.name}"?`, message: "This can't be undone. Reports you already made are not affected.", confirmText: "Delete", danger: true }))) return;
       const designs = layout.designs.filter(item => item.id !== id);
       const { [id]: removed, ...variants } = layout.variants || {};
       if (layout.templateId === id) {
@@ -773,7 +774,7 @@ export function initApp(config = {}) {
           return;
         }
         if(action==='studio-reset-layout'){
-          if(!window.confirm('Put every item back in its original place and show the QR code? Your text and logo are kept.'))return;
+          if(!(await appConfirm({title:'Reset the layout?',message:'Every item goes back to its original place and the QR code shows again. Your text and logo are kept.',confirmText:'Reset layout'})))return;
           coach.reportLayout=resetLayoutPositions(layout);selectedReportOverlay='';
           if(await saveReportLayout(coach)) studioToast('Layout reset');
           return;
@@ -1741,7 +1742,7 @@ export function initApp(config = {}) {
         if (result?.last_backup_at) driveDataInfo.lastBackupAt = result.last_backup_at;
       } catch (error) {
         console.warn("Backup failed", error);
-        if (force) alert(error?.message || "The backup could not be made. Please try again.");
+        if (force) appNotice(error?.message || "The backup could not be made. Please try again.");
       }
       isBackingUp = false;
       if (force || state.ui.page === "centre-settings") render();
@@ -2758,7 +2759,7 @@ export function initApp(config = {}) {
       if (wizardDraftId && state.reportDrafts[wizardDraftId] && reportLocalStore) {
         updateWizardDraftFromInputs({ schedule: false });
         try { await flushDraftSave(state.reportDrafts[wizardDraftId]); }
-        catch { alert("Your latest edits could not be saved. Keep this tab open and retry before signing out."); return; }
+        catch { appNotice("Your latest edits could not be saved. Keep this tab open and retry before signing out."); return; }
       }
       invalidateReportReads();
       if (supabase) await supabase.auth.signOut();
@@ -5179,7 +5180,7 @@ export function initApp(config = {}) {
             event.target.value = "";
             persist();
             render();
-          }).catch(error => alert(error.message || "Unable to upload photo."));
+          }).catch(error => appNotice(error.message || "Unable to upload photo."));
         });
       }
 
@@ -5204,7 +5205,7 @@ export function initApp(config = {}) {
             event.target.value = "";
             persist();
             render();
-          }).catch(error => alert(error.message || "Unable to upload photo."));
+          }).catch(error => appNotice(error.message || "Unable to upload photo."));
         });
       }
 
@@ -5219,7 +5220,7 @@ export function initApp(config = {}) {
           await refreshPrivilegedState();
           render();
         } catch (error) {
-          alert(error.message || "Unable to upload centre logo.");
+          appNotice(error.message || "Unable to upload centre logo.");
         } finally {
           event.target.value = "";
         }
@@ -5228,8 +5229,8 @@ export function initApp(config = {}) {
       document.getElementById("centre-onboarding-logo")?.addEventListener("change", async event => {
         const [file] = event.target.files || [];
         if (!file || !centreOnboardingModal) return;
-        if (!file.type.startsWith("image/")) return alert("Choose an image file.");
-        if (file.size > 5 * 1024 * 1024) return alert("Images must be 5 MB or smaller.");
+        if (!file.type.startsWith("image/")) return appNotice("Choose an image file.");
+        if (file.size > 5 * 1024 * 1024) return appNotice("Images must be 5 MB or smaller.");
         const cleaned = await cleanLogoFile(file);
         if (!centreOnboardingModal) return;
         centreOnboardingModal.values.logoFile = cleaned;
@@ -5319,7 +5320,7 @@ export function initApp(config = {}) {
         }
         if (certificateUploadToLibrary) {
           certificateUploadToLibrary = false;
-          uploadCertificateImageToLibrary(file).catch(error => alert(error.message || "Unable to upload certificate image."));
+          uploadCertificateImageToLibrary(file).catch(error => appNotice(error.message || "Unable to upload certificate image."));
           event.target.value = "";
           return;
         }
@@ -5335,7 +5336,7 @@ export function initApp(config = {}) {
           coach.reportLayout = layout;
           event.target.value = "";
           return saveReportLayout(coach);
-        }).catch(error => { event.target.value = ""; alert(error.message || "Unable to upload certificate image."); });
+        }).catch(error => { event.target.value = ""; appNotice(error.message || "Unable to upload certificate image."); });
       });
       const logoDropzone = document.querySelector("[data-logo-dropzone]");
       if (logoDropzone) {
@@ -5351,7 +5352,7 @@ export function initApp(config = {}) {
           event.preventDefault();
           logoDropzone.classList.remove("is-dragging");
           const file = [...(event.dataTransfer?.files || [])].find(item => item.type.startsWith("image/"));
-          if (file) uploadCertificateImageToLibrary(file).catch(error => alert(error.message || "Unable to upload certificate image."));
+          if (file) uploadCertificateImageToLibrary(file).catch(error => appNotice(error.message || "Unable to upload certificate image."));
         });
         logoDropzone.addEventListener("keydown", event => {
           if (event.key === "Enter" || event.key === " ") {
@@ -5496,13 +5497,13 @@ export function initApp(config = {}) {
       if (action === "delete-centre") return (async () => {
         const centreId = event.currentTarget.dataset.centreId;
         const centre = (state.devCentres || []).find(item => String(item.id) === String(centreId));
-        if (!centre || !window.confirm(`Delete ${centre.name}? This permanently removes the centre, its memberships, licences, activation keys, and Drive data.`)) return;
+        if (!centre || !(await appConfirm({ title: `Delete ${centre.name}?`, message: "This permanently removes the centre, its memberships, licences, activation keys, and Drive data.", confirmText: "Delete centre", danger: true }))) return;
         try {
           await invokePrivileged("dev-console", { action: "delete-centre", centre_id: centreId });
           await refreshPrivilegedState();
           render();
         } catch (error) {
-          alert(error.message || "Unable to delete centre.");
+          appNotice(error.message || "Unable to delete centre.");
         }
       })();
       if (action === "centre-activation-logout") return logout();
@@ -5510,7 +5511,7 @@ export function initApp(config = {}) {
         const centreId = event.currentTarget.dataset.centreId;
         const name = (document.getElementById("dev-centre-name")?.value || "").trim();
         if (!centreId) return;
-        if (!name) return alert("Enter a centre name.");
+        if (!name) return appNotice("Enter a centre name.");
         const button = event.currentTarget;
         button.disabled = true;
         button.textContent = "Saving…";
@@ -5524,7 +5525,7 @@ export function initApp(config = {}) {
             }
             return refreshPrivilegedState();
           })
-          .catch(error => alert(error.message || "Unable to rename the centre."))
+          .catch(error => appNotice(error.message || "Unable to rename the centre."))
           .finally(() => render());
         return;
       }
@@ -5537,7 +5538,7 @@ export function initApp(config = {}) {
         button.textContent = "Saving…";
         invokePrivileged("dev-console", { action: "update-centre-sport", centre_id: centreId, sport })
           .then(() => refreshPrivilegedState())
-          .catch(error => alert(error.message || "Unable to update the sport."))
+          .catch(error => appNotice(error.message || "Unable to update the sport."))
           .finally(() => render());
         return;
       }
@@ -5546,8 +5547,8 @@ export function initApp(config = {}) {
         if (input) { input.dataset.centreId = event.currentTarget.dataset.centreId; input.click(); }
         return;
       }
-      if (action === "set-centre-admin" || action === "set-centre-coach") return (async () => { try { await invokePrivileged("dev-console", { action: "update-member-role", centre_id: event.currentTarget.dataset.centreId, user_id: event.currentTarget.dataset.userId, role: action === "set-centre-admin" ? "centre_admin" : "coach" }); await refreshPrivilegedState(); render(); } catch (error) { alert(error.message || "Unable to update centre role."); } })();
-      if (action === "renew-centre") return (async () => { try { await invokePrivileged("dev-console", { action: "renew-licence", centre_id: event.currentTarget.dataset.centreId }); await refreshPrivilegedState(); render(); } catch (error) { alert(error.message || "Unable to renew centre licence."); } })();
+      if (action === "set-centre-admin" || action === "set-centre-coach") return (async () => { try { await invokePrivileged("dev-console", { action: "update-member-role", centre_id: event.currentTarget.dataset.centreId, user_id: event.currentTarget.dataset.userId, role: action === "set-centre-admin" ? "centre_admin" : "coach" }); await refreshPrivilegedState(); render(); } catch (error) { appNotice(error.message || "Unable to update centre role."); } })();
+      if (action === "renew-centre") return (async () => { try { await invokePrivileged("dev-console", { action: "renew-licence", centre_id: event.currentTarget.dataset.centreId }); await refreshPrivilegedState(); render(); } catch (error) { appNotice(error.message || "Unable to renew centre licence."); } })();
       if (action === "connect-drive") return (async () => {
         if (state.auth.role !== "coach") return;
         try {
@@ -5566,7 +5567,7 @@ export function initApp(config = {}) {
       })();
       if (action === "disconnect-drive") return (async () => {
         if (state.auth.role !== "coach") return;
-        if (!confirm("Disconnect your Google Drive? Existing reports remain in your Google account, but the dashboard will no longer be able to load or save them until you reconnect.")) return;
+        if (!(await appConfirm({ title: "Disconnect your Google Drive?", message: "Existing reports remain in your Google account, but the dashboard will no longer be able to load or save them until you reconnect.", confirmText: "Disconnect", danger: true }))) return;
         try {
           await invokePrivileged("google-drive-oauth", { action: "disconnect", centre_id: state.auth.centreId });
           invalidateReportReads();
@@ -5575,7 +5576,7 @@ export function initApp(config = {}) {
           reportLoadedAt = 0;
           reportStoreError = driveConnectionError || "Connect your Google Drive to view or create your reports.";
           render();
-        } catch (error) { alert(error.message || "Unable to disconnect Google Drive."); }
+        } catch (error) { appNotice(error.message || "Unable to disconnect Google Drive."); }
       })();
       if (action === "refresh-reports") {
         refreshReportsInBackground({ force: true });
@@ -5599,7 +5600,7 @@ export function initApp(config = {}) {
           if (wizardDraftId === id) wizardDraftId = copy.id;
           scheduleHybridSync();
           render();
-        } catch (error) { alert(error.message); }
+        } catch (error) { appNotice(error.message); }
       })();
       if (action === "clear-report-cache") return (async () => {
         if (!hybridWorkspace) return;
@@ -5957,7 +5958,7 @@ export function initApp(config = {}) {
       const name = document.getElementById("editStudentName")?.value.trim();
       const lessons = Number(document.getElementById("editStudentLessons")?.value);
       if (!name || !Number.isFinite(lessons) || lessons < 0) {
-        alert("Enter a name and a valid lesson count.");
+        appNotice("Enter a name and a valid lesson count.");
         return;
       }
       student.name = name;
@@ -5970,14 +5971,14 @@ export function initApp(config = {}) {
         persist();
         render();
       } catch (error) {
-        alert(error.message || "Unable to save student.");
+        appNotice(error.message || "Unable to save student.");
       }
     }
 
     async function deleteStudent(studentId) {
       const student = studentId && getStudentById(studentId);
       if (!student) return;
-      if (!window.confirm(`Delete ${student.name}? They will be removed from your student list. Reports you already made are kept.`)) return;
+      if (!(await appConfirm({ title: `Delete ${student.name}?`, message: "They will be removed from your student list. Reports you already made are kept.", confirmText: "Delete", danger: true }))) return;
       try {
         const saved = await saveStudentRecord({ ...student, status: "Deleted" });
         state.students = state.students.filter(item => item.id !== student.id);
@@ -5989,7 +5990,7 @@ export function initApp(config = {}) {
         render();
       } catch (error) {
         const needsUpdate = error?.code === "23514" || /students_status_check/.test(error?.message || "");
-        alert(needsUpdate
+        appNotice(needsUpdate
           ? "Deleting students needs a one-time database update. Run supabase/migrations/20261127_000025_student_delete_status.sql in Supabase, then try again."
           : error.message || "Unable to delete student.");
       }
@@ -6080,7 +6081,7 @@ export function initApp(config = {}) {
       const hasLocalDraft = hybridWorkspace && Object.values(state.reportDrafts).some(draft => draft.coachId === state.auth.coachId);
       const listUnavailable = reportStoreStatus === "error" && reportStoreError === "Google Drive returned an invalid report list";
       if ((!driveConnected && !hasLocalDraft) || (reportStoreStatus !== "ready" && !listUnavailable)) {
-        alert(reportStoreError || "Connect Google Drive and wait for reports to load before starting a report.");
+        appNotice(reportStoreError || "Connect Google Drive and wait for reports to load before starting a report.");
         return;
       }
       // A stale function deployment may fail only while listing old records.
@@ -6093,13 +6094,13 @@ export function initApp(config = {}) {
         const student = getStudentById(studentId);
         const coach = student && getReportCoaches().find(candidate => candidate.id === student.coachId);
         if (!coach) {
-          alert(student ? `${student.name}'s coach hasn't connected Google Drive yet, so a report can't be started.` : "Student not found.");
+          appNotice(student ? `${student.name}'s coach hasn't connected Google Drive yet, so a report can't be started.` : "Student not found.");
           return;
         }
         return createReportDraft(coach, studentId);
       }
       if (state.auth.role !== "coach" && getReportCoaches().length === 0) {
-        alert("No coaches have connected their own Google Drive yet. Ask a coach to connect from their dashboard settings.");
+        appNotice("No coaches have connected their own Google Drive yet. Ask a coach to connect from their dashboard settings.");
         return;
       }
       if (state.auth.role !== "coach") {
@@ -6177,7 +6178,7 @@ export function initApp(config = {}) {
       const coachId = document.getElementById("reportStartCoach")?.value || "";
       const coach = getReportCoaches().find(item => item.id === coachId);
       if (!coach) {
-        alert("Select a coach before continuing.");
+        appNotice("Select a coach before continuing.");
         return;
       }
       reportStartOpen = false;
@@ -6232,11 +6233,11 @@ export function initApp(config = {}) {
       if (!draft) return;
       updateWizardDraftFromInputs({ schedule: false });
       if (draft.step === 1 && !draft.studentId) {
-        alert("Select a student before continuing.");
+        appNotice("Select a student before continuing.");
         return;
       }
       if (draft.step === 2 && (!draft.date || !draft.time || !draft.lessonNumber)) {
-        alert("Complete date, time and lesson number.");
+        appNotice("Complete date, time and lesson number.");
         return;
       }
       return changeWizardStep(Math.min(4, draft.step + 1));
@@ -6263,12 +6264,12 @@ export function initApp(config = {}) {
       if (!draft || !Number.isInteger(nextStep) || nextStep < 1 || nextStep > 4 || nextStep === draft.step) return;
       updateWizardDraftFromInputs({ schedule: false });
       if (nextStep > 1 && !draft.studentId) {
-        alert("Select a student before continuing.");
+        appNotice("Select a student before continuing.");
         return;
       }
       if (nextStep > 2 && (!draft.date || !draft.time || !draft.lessonNumber)) {
         if (draft.step !== 2) changeWizardStep(2);
-        alert("Complete date, time and lesson number.");
+        appNotice("Complete date, time and lesson number.");
         return;
       }
       return changeWizardStep(nextStep);
@@ -6282,7 +6283,7 @@ export function initApp(config = {}) {
       const finalGeneration = reportLoadGeneration;
       updateWizardDraftFromInputs({ schedule: false });
       if (!draft.studentId) {
-        alert("Select a student first.");
+        appNotice("Select a student first.");
         return;
       }
       const reportId = `report-${draft.id.slice("draft-".length)}`;
@@ -6790,7 +6791,7 @@ export function initApp(config = {}) {
             window.setTimeout(() => { if (button.isConnected) button.textContent = "Save"; }, 1500);
           }
         } catch (error) {
-          alert(error.message || "Unable to save coach links.");
+          appNotice(error.message || "Unable to save coach links.");
         }
         return;
       }
@@ -6803,7 +6804,7 @@ export function initApp(config = {}) {
           window.setTimeout(() => { if (button.isConnected) button.textContent = "Save"; }, 1500);
         }
       } catch (error) {
-        alert(error.message || "Unable to save centre links.");
+        appNotice(error.message || "Unable to save centre links.");
       }
     }
 
@@ -6868,7 +6869,7 @@ export function initApp(config = {}) {
         await saveReportLayout(coach);
         render();
       } catch (error) {
-        alert(error.message || "Unable to replace logo.");
+        appNotice(error.message || "Unable to replace logo.");
       }
     }
 
@@ -7376,7 +7377,7 @@ export function initApp(config = {}) {
     function saveAdminProfile() {
       const fullName = document.getElementById("adminFullName")?.value.trim();
       if (!fullName) {
-        alert("Full name is required.");
+        appNotice("Full name is required.");
         return;
       }
       state.adminProfile.fullName = fullName;
@@ -7387,7 +7388,7 @@ export function initApp(config = {}) {
     async function saveCoachProfile() {
       const coach = getCurrentCoach();
       if (!coach) {
-        alert("Coach profile could not be found.");
+        appNotice("Coach profile could not be found.");
         return;
       }
       coach.name = document.getElementById("coachFullName")?.value.trim() || coach.name;
@@ -7399,7 +7400,7 @@ export function initApp(config = {}) {
       const requestedSlug = slugify(document.getElementById("coachSlug")?.value || coach.name);
       const slugConflict = state.coaches.some(item => item.id !== coach.id && item.slug === requestedSlug);
       if (slugConflict) {
-        alert(`That public URL is already used. Try ${requestedSlug}-${slugify(coach.id)}.`);
+        appNotice(`That public URL is already used. Try ${requestedSlug}-${slugify(coach.id)}.`);
         return;
       }
       coach.slug = requestedSlug;
@@ -7420,7 +7421,7 @@ export function initApp(config = {}) {
         persist();
         render();
       } catch (error) {
-        alert(error.message || "Unable to save coach profile.");
+        appNotice(error.message || "Unable to save coach profile.");
       }
     }
 
@@ -7470,7 +7471,7 @@ export function initApp(config = {}) {
     function continueCentreOnboarding() {
       if (!centreOnboardingModal) return;
       readCentreOnboardingInputs();
-      if (!centreOnboardingModal.values.sport) return alert("Select a sport to continue.");
+      if (!centreOnboardingModal.values.sport) return appNotice("Select a sport to continue.");
       centreOnboardingModal.step = 2;
       render();
     }
@@ -7479,7 +7480,7 @@ export function initApp(config = {}) {
       if (!centreOnboardingModal) return;
       readCentreOnboardingInputs();
       const values = centreOnboardingModal.values;
-      if (!values.name) return alert("Enter a centre name before creating the centre.");
+      if (!values.name) return appNotice("Enter a centre name before creating the centre.");
       try {
         const slug = values.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "centre";
         const result = await invokePrivileged("dev-console", {
@@ -7499,7 +7500,7 @@ export function initApp(config = {}) {
         await refreshPrivilegedState();
         render();
       } catch (error) {
-        alert(error.message || "Unable to create centre.");
+        appNotice(error.message || "Unable to create centre.");
       }
     }
 
@@ -7599,7 +7600,7 @@ export function initApp(config = {}) {
         persist();
         render();
       } catch (error) {
-        alert(error.message || "Unable to save student.");
+        appNotice(error.message || "Unable to save student.");
       }
     }
 

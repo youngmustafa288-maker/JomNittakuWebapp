@@ -2606,6 +2606,7 @@ export function initApp(config = {}) {
     // The login page shows the Terms first. Accepting is remembered on this
     // device, so the next sign-in goes straight to the sign-in options.
     const LEGAL_DEVICE_KEY = "jomnittaku-terms-accepted";
+    setTimeout(() => { if (!legalAcceptedOnDevice()) loadLegalText(); }, 0);
     function legalAcceptedOnDevice() {
       try { return window.localStorage.getItem(LEGAL_DEVICE_KEY) === LEGAL_VERSION; } catch { return false; }
     }
@@ -4725,8 +4726,10 @@ export function initApp(config = {}) {
         && state.auth.centreId === requestedCentre.id
         && ["centre_admin", "coach"].includes(state.auth.role);
       if (requestedCentre && !isMatchingCentreSession) {
+        const centreLegalScrollTop = document.getElementById("legalScroll")?.scrollTop || 0;
         app.innerHTML = state.auth.userId && state.auth.role ? renderWrongCentre() : renderLogin();
         attachEvents();
+        wireLegalGate(centreLegalScrollTop);
         return;
       }
       if (state.auth.role === "coach" && legalNeedsAcceptance && !publicCoach && (isMatchingCentreSession || !requestedCentre)) {

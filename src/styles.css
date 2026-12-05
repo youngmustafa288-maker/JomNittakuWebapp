@@ -3054,3 +3054,7 @@
     .studio-help-play { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: #c8102e; color: #fff; font-size: 10px; padding-left: 2px; animation: studio-help-pulse 2.2s ease-out infinite; }
     @keyframes studio-help-pulse { 0% { box-shadow: 0 0 0 0 rgba(200,16,46,.45); } 70%, 100% { box-shadow: 0 0 0 9px rgba(200,16,46,0); } }
     @media (prefers-reduced-motion: reduce) { .studio-help-play { animation: none; } }
+    .toolbar-delete { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; margin-left: auto; border: 1px solid #fecaca; border-radius: 10px; background: #fff; color: #b91c1c; font: inherit; font-weight: 600; cursor: pointer; }
+    .toolbar-delete svg { width: 18px; height: 18px; }
+    .toolbar-delete:hover { background: #fef2f2; border-color: #ef4444; }
+    .toolbar-delete:disabled { opacity: .45; cursor: not-allowed; }

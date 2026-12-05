@@ -5695,7 +5695,9 @@ export function initApp(config = {}) {
           const copy = { ...selectedLayer, id: `custom-${Date.now()}`, name: `${selectedLayer.name || "Layer"} copy`, left: Math.min(100 - (Number(selectedLayer.width) || 10), (Number(selectedLayer.left) || 0) + 2), top: Math.min(100 - (Number(selectedLayer.height) || 8), (Number(selectedLayer.top) || 0) + 2), zIndex: Math.max(...layout.layers.map(layer => Number(layer.zIndex) || 1), 1) + 1, locked: false };
           layout.layers.push(copy);
           selectedReportOverlay = copy.id;
-        } else if (action === "delete-certificate-layer" && selectedLayer && (selectedLayer.id.startsWith("custom-") || selectedLayer.type === "text")) {
+        } else if (action === "delete-certificate-layer" && selectedLayer && !target.locked) {
+          // Added boxes and pictures are removed; built-in ones are hidden
+          // (they can be shown again from Photo frames / QR / Layers).
           if (selectedLayer.id.startsWith("custom-")) layout.layers.splice(index, 1);
           else selectedLayer.visible = false;
           selectedReportOverlay = layout.layers[0]?.id || "date";

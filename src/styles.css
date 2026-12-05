@@ -3018,9 +3018,14 @@
     .studio-help-head h3 { margin: 0; font-size: 1.15rem; }
     .studio-help-close { border: 0; background: none; font-size: 1.6rem; line-height: 1; cursor: pointer; color: #6b7280; padding: 4px 8px; }
     .studio-help-list { display: grid; gap: 10px; margin: 14px 0; }
-    .studio-help-item { display: grid; gap: 2px; text-align: left; border: 1px solid #e5e7eb; border-radius: 12px; padding: 12px 14px; background: #fff; cursor: pointer; font: inherit; color: inherit; }
+    .studio-help-item { display: grid; grid-template-columns: 44px 1fr 34px; align-items: center; gap: 12px; text-align: left; border: 1px solid #e5e7eb; border-radius: 12px; padding: 12px 14px; background: #fff; cursor: pointer; font: inherit; color: inherit; }
+    .studio-help-icon { width: 44px; height: 44px; border-radius: 12px; background: #fde8eb; color: #c8102e; display: flex; align-items: center; justify-content: center; }
+    .studio-help-icon svg { width: 24px; height: 24px; }
+    .studio-help-text { display: grid; gap: 2px; }
+    .studio-help-go { width: 34px; height: 34px; border-radius: 50%; background: #c8102e; color: #fff; display: flex; align-items: center; justify-content: center; }
+    .studio-help-go svg { width: 16px; height: 16px; margin-left: 2px; }
     .studio-help-item:hover, .studio-help-item:focus-visible { border-color: #c8102e; background: #fff5f6; }
-    .studio-help-item span { color: #4b5563; font-size: .92rem; }
+    .studio-help-text > span { color: #4b5563; font-size: .92rem; }
     .studio-help-item small { color: #9ca3af; }
     .studio-help-tips { margin: 0; font-size: .88rem; color: #4b5563; line-height: 1.5; }
     .certificate-image-toolbar { display: flex; align-items: center; gap: 12px; }
@@ -3049,3 +3054,7 @@
     .studio-help-play { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: #c8102e; color: #fff; font-size: 10px; padding-left: 2px; animation: studio-help-pulse 2.2s ease-out infinite; }
     @keyframes studio-help-pulse { 0% { box-shadow: 0 0 0 0 rgba(200,16,46,.45); } 70%, 100% { box-shadow: 0 0 0 9px rgba(200,16,46,0); } }
     @media (prefers-reduced-motion: reduce) { .studio-help-play { animation: none; } }
+    .toolbar-delete { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; margin-left: auto; border: 1px solid #fecaca; border-radius: 10px; background: #fff; color: #b91c1c; font: inherit; font-weight: 600; cursor: pointer; }
+    .toolbar-delete svg { width: 18px; height: 18px; }
+    .toolbar-delete:hover { background: #fef2f2; border-color: #ef4444; }
+    .toolbar-delete:disabled { opacity: .45; cursor: not-allowed; }

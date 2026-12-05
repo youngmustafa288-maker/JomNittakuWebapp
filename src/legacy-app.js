@@ -3627,6 +3627,13 @@ export function initApp(config = {}) {
     }
 
     // "How to" panel in Certificate Design: short guides with a pointer.
+    // Small pictures for each guide in the Tutorial videos panel.
+    const GUIDE_ICONS = {
+      "cert-add-text": '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 2.5"/><path d="M8 9h8M12 9v7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+      "cert-change-words": '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="2"/></svg>',
+      "cert-replace-logo": '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="10" r="2" fill="currentColor"/><path d="M4 18l5-5 4 4 3-3 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+      "cert-upload-design": '<svg viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>'
+    };
     function certificateGuides() { return ["cert-add-text", "cert-change-words", "cert-replace-logo", "cert-upload-design"]; }
     function renderStudioHelp() {
       if (!studioHelpOpen) return "";
@@ -3648,7 +3655,7 @@ export function initApp(config = {}) {
           <p class="muted">Pick a guide to watch a short video, then try it step by step.</p>
           <div class="studio-help-list">${certificateGuides().map(id => {
             const tour = TOURS[id];
-            return `<button type="button" class="studio-help-item" data-action="studio-help-guide" data-tour="${id}"><strong>${escapeHtml(tour.title)}</strong><span>${escapeHtml(tour.description)}</span><small>▶ Watch · About ${tour.minutes} min</small></button>`;
+            return `<button type="button" class="studio-help-item" data-action="studio-help-guide" data-tour="${id}"><span class="studio-help-icon" aria-hidden="true">${GUIDE_ICONS[id] || ""}</span><span class="studio-help-text"><strong>${escapeHtml(tour.title)}</strong><span>${escapeHtml(tour.description)}</span><small>About ${tour.minutes} min</small></span><span class="studio-help-go" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg></span></button>`;
           }).join("")}</div>
           <p class="studio-help-tips"><strong>Quick tips:</strong> double-click words to edit them · drag to move · pull a corner to resize · click Save when you're done.</p>
         </div>`;
@@ -5688,7 +5695,9 @@ export function initApp(config = {}) {
           const copy = { ...selectedLayer, id: `custom-${Date.now()}`, name: `${selectedLayer.name || "Layer"} copy`, left: Math.min(100 - (Number(selectedLayer.width) || 10), (Number(selectedLayer.left) || 0) + 2), top: Math.min(100 - (Number(selectedLayer.height) || 8), (Number(selectedLayer.top) || 0) + 2), zIndex: Math.max(...layout.layers.map(layer => Number(layer.zIndex) || 1), 1) + 1, locked: false };
           layout.layers.push(copy);
           selectedReportOverlay = copy.id;
-        } else if (action === "delete-certificate-layer" && selectedLayer && (selectedLayer.id.startsWith("custom-") || selectedLayer.type === "text")) {
+        } else if (action === "delete-certificate-layer" && selectedLayer && !target.locked) {
+          // Added boxes and pictures are removed; built-in ones are hidden
+          // (they can be shown again from Photo frames / QR / Layers).
           if (selectedLayer.id.startsWith("custom-")) layout.layers.splice(index, 1);
           else selectedLayer.visible = false;
           selectedReportOverlay = layout.layers[0]?.id || "date";

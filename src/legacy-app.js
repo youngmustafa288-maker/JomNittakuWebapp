@@ -4200,22 +4200,28 @@ export function initApp(config = {}) {
       if (!centreOnboardingModal) return "";
       const values = centreOnboardingModal.values;
       const result = centreOnboardingModal.result;
-      const step = centreOnboardingModal.step;
-      const stepTitle = step === 1 ? "Choose sport" : step === 2 ? "Centre details" : "Centre created";
+      const done = centreOnboardingModal.step === 2;
+      const busy = centreOnboardingModal.busy;
+      const logoBusy = centreOnboardingModal.logoBusy;
       return `
         <div class="onboarding-backdrop open">
           <div class="onboarding-modal centre-onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="centre-onboarding-title">
             <div class="onboarding-head">
-              <div class="section-title"><h2 id="centre-onboarding-title">${stepTitle}</h2><p>${step === 1 ? "Start by selecting the sport for this centre." : step === 2 ? "Add the centre name to create its login entry." : "Save these access details for the centre administrator."}</p></div>
-              ${step === 3 ? "" : `<button class="close-btn" data-action="close-centre-onboarding" aria-label="Close modal">×</button>`}
+              <div class="section-title"><h2 id="centre-onboarding-title">${done ? "Centre created" : "New centre"}</h2><p>${done ? "Save these access details for the centre." : "Pick the sport, add the name and logo, then create."}</p></div>
+              ${done || busy ? "" : `<button class="close-btn" data-action="close-centre-onboarding" aria-label="Close modal">×</button>`}
             </div>
-            <div class="step-dots" aria-label="Centre setup progress"><span class="step-dot ${step === 1 ? "active" : ""}"></span><span class="step-dot ${step === 2 ? "active" : ""}"></span><span class="step-dot ${step === 3 ? "active" : ""}"></span></div>
-            ${step === 1 ? `
-              <div class="onboarding-grid"><div class="field"><label for="centre-onboarding-sport">Sport</label><select id="centre-onboarding-sport" class="text-input"><option value="">Select sport</option>${LOGIN_SPORTS.map(sport => `<option ${values.sport === sport ? "selected" : ""}>${sport}</option>`).join("")}</select></div></div>
-              <div class="onboarding-actions end"><button class="primary-btn" data-action="centre-onboarding-continue">Continue →</button></div>
-            ` : step === 2 ? `
-              <div class="onboarding-grid"><div class="field"><label for="centre-onboarding-name">Centre name</label><input id="centre-onboarding-name" class="text-input" autocomplete="organization" value="${escapeHtml(values.name)}" required></div><div class="field"><label for="centre-onboarding-logo">Centre logo <span class="muted">(optional)</span></label><input id="centre-onboarding-logo" class="text-input" type="file" accept="image/*"><small class="muted">PNG or JPG, up to 5 MB.</small>${values.logoPreview ? `<img class="dev-centre-logo-preview onboarding-logo-preview" src="${escapeHtml(values.logoPreview)}" alt="Selected centre logo preview">` : ""}</div></div>
-              <div class="onboarding-actions"><button class="ghost-btn" data-action="centre-onboarding-back">← Back</button><button class="primary-btn" data-action="centre-onboarding-submit">Create centre</button></div>
+            ${!done ? `
+              <div class="onboarding-grid">
+                <div class="field"><label for="centre-onboarding-sport">Sport</label><select id="centre-onboarding-sport" class="text-input" ${busy ? "disabled" : ""}><option value="">Select sport</option>${LOGIN_SPORTS.map(sport => `<option ${values.sport === sport ? "selected" : ""}>${sport}</option>`).join("")}</select></div>
+                <div class="field"><label for="centre-onboarding-name">Centre name</label><input id="centre-onboarding-name" class="text-input" autocomplete="organization" enterkeyhint="done" value="${escapeHtml(values.name)}" ${busy ? "disabled" : ""} required></div>
+                <div class="field"><label for="centre-onboarding-logo">Centre logo <span class="muted">(optional)</span></label>
+                  <div class="onboarding-logo-row">
+                    <div class="onboarding-logo-frame">${logoBusy ? `<span class="muted">…</span>` : values.logoPreview ? `<img src="${escapeHtml(values.logoPreview)}" alt="Selected centre logo preview">` : `<span class="muted">No logo</span>`}</div>
+                    <div><input id="centre-onboarding-logo" class="text-input" type="file" accept="image/*" ${busy ? "disabled" : ""}><small class="muted">${logoBusy ? "Preparing logo…" : "PNG or JPG, up to 5 MB. Any shape works — it's fitted automatically."}</small></div>
+                  </div>
+                </div>
+              </div>
+              <div class="onboarding-actions end"><button class="primary-btn" data-action="centre-onboarding-submit" ${busy || logoBusy ? "disabled" : ""}>${busy ? "Creating…" : "Create centre"}</button></div>
             ` : `
               <div class="review-card centre-onboarding-result">
                 <div class="review-row"><strong>Centre</strong><span>${escapeHtml(result?.centre?.name || values.name)}</span></div>
@@ -4956,12 +4962,21 @@ export function initApp(config = {}) {
             handleReportCentreChange(reportCentre.value);
             return;
           }
+          if (event.target.id === "centre-onboarding-sport" && centreOnboardingModal) {
+            centreOnboardingModal.values.sport = event.target.value;
+            return;
+          }
           const filter = event.target.closest("[data-dev-centre-filter]");
           if (!filter) return;
           devCentreCoachFilter = filter.value;
           render();
         });
         app.addEventListener("input", event => {
+          // Centre setup: remember the name as it's typed, so no redraw can wipe it.
+          if (event.target.id === "centre-onboarding-name" && centreOnboardingModal) {
+            centreOnboardingModal.values.name = event.target.value;
+            return;
+          }
           if (event.target.id !== "devCentreCoachSearch") return;
           devCentreCoachSearch = event.target.value.trim().toLowerCase();
           const selectionStart = event.target.selectionStart;
@@ -5229,13 +5244,26 @@ export function initApp(config = {}) {
       document.getElementById("centre-onboarding-logo")?.addEventListener("change", async event => {
         const [file] = event.target.files || [];
         if (!file || !centreOnboardingModal) return;
+        // Keep the typed name and sport: the redraw below rebuilds the form.
+        readCentreOnboardingInputs();
         if (!file.type.startsWith("image/")) return appNotice("Choose an image file.");
         if (file.size > 5 * 1024 * 1024) return appNotice("Images must be 5 MB or smaller.");
-        const cleaned = await cleanLogoFile(file);
-        if (!centreOnboardingModal) return;
-        centreOnboardingModal.values.logoFile = cleaned;
-        centreOnboardingModal.values.logoPreview = URL.createObjectURL(cleaned);
+        const modal = centreOnboardingModal;
+        modal.logoBusy = true;
         render();
+        const cleaned = await cleanLogoFile(file);
+        if (centreOnboardingModal !== modal) return;
+        readCentreOnboardingInputs();
+        if (modal.values.logoPreview) URL.revokeObjectURL(modal.values.logoPreview);
+        modal.values.logoFile = cleaned;
+        modal.values.logoPreview = URL.createObjectURL(cleaned);
+        modal.logoBusy = false;
+        render();
+      });
+      document.getElementById("centre-onboarding-name")?.addEventListener("keydown", event => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        submitCentreOnboarding();
       });
 
       document.querySelectorAll("[data-time-picker]").forEach(picker => picker.addEventListener("change", () => {
@@ -5489,8 +5517,6 @@ export function initApp(config = {}) {
       }
       if (action === "open-centre-onboarding") return openCentreOnboarding();
       if (action === "close-centre-onboarding") return closeCentreOnboarding();
-      if (action === "centre-onboarding-continue") return continueCentreOnboarding();
-      if (action === "centre-onboarding-back") { if (centreOnboardingModal) { centreOnboardingModal.step = 1; render(); } return; }
       if (action === "centre-onboarding-submit") return submitCentreOnboarding();
       if (action === "view-centre-details") { devCentreDetailModal = { centreId: event.currentTarget.dataset.centreId }; return render(); }
       if (action === "close-centre-details") { devCentreDetailModal = null; return render(); }
@@ -6854,7 +6880,7 @@ export function initApp(config = {}) {
       const coach = getCurrentCoach();
       if (!coach) return;
       try {
-        const logo = await cleanLogoFile(file);
+        const logo = await cleanLogoFile(file, { square: false });
         const url = await uploadProfileImage(logo, "certificate", coach.id);
         const layout = getReportLayout(coach);
         const layer = (layout.layers || []).find(entry => entry.id === targetId);
@@ -7448,39 +7474,35 @@ export function initApp(config = {}) {
     }
 
     function openCentreOnboarding() {
-      centreOnboardingModal = { step: 1, values: { sport: "", name: "", coachName: "", email: "", password: "" }, result: null };
+      centreOnboardingModal = { step: 1, values: { sport: "", name: "", logoFile: null, logoPreview: "" }, result: null, busy: false, logoBusy: false };
       render();
     }
 
     function closeCentreOnboarding() {
+      if (centreOnboardingModal?.busy) return;
+      if (centreOnboardingModal?.values.logoPreview) URL.revokeObjectURL(centreOnboardingModal.values.logoPreview);
       centreOnboardingModal = null;
       render();
     }
 
     function readCentreOnboardingInputs() {
       if (!centreOnboardingModal) return;
-      const ids = { sport: "centre-onboarding-sport", name: "centre-onboarding-name", coachName: "centre-onboarding-coach", email: "centre-onboarding-email", password: "centre-onboarding-password" };
-      Object.entries(ids).forEach(([key, id]) => {
-        const input = document.getElementById(id);
-        if (input) centreOnboardingModal.values[key] = input.value.trim();
-      });
-      const logoInput = document.getElementById("centre-onboarding-logo");
-      if (logoInput?.files?.[0] && !centreOnboardingModal.values.logoFile) centreOnboardingModal.values.logoFile = logoInput.files[0];
-    }
-
-    function continueCentreOnboarding() {
-      if (!centreOnboardingModal) return;
-      readCentreOnboardingInputs();
-      if (!centreOnboardingModal.values.sport) return appNotice("Select a sport to continue.");
-      centreOnboardingModal.step = 2;
-      render();
+      const sport = document.getElementById("centre-onboarding-sport");
+      const name = document.getElementById("centre-onboarding-name");
+      if (sport) centreOnboardingModal.values.sport = sport.value.trim();
+      if (name) centreOnboardingModal.values.name = name.value.trim();
     }
 
     async function submitCentreOnboarding() {
-      if (!centreOnboardingModal) return;
+      const modal = centreOnboardingModal;
+      if (!modal || modal.busy || modal.logoBusy || modal.step !== 1) return;
       readCentreOnboardingInputs();
-      const values = centreOnboardingModal.values;
+      const values = modal.values;
+      values.name = values.name.trim();
+      if (!values.sport) return appNotice("Select a sport for this centre.");
       if (!values.name) return appNotice("Enter a centre name before creating the centre.");
+      modal.busy = true;
+      render();
       try {
         const slug = values.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "centre";
         const result = await invokePrivileged("dev-console", {
@@ -7492,14 +7514,22 @@ export function initApp(config = {}) {
           password: `${crypto.randomUUID()}${crypto.randomUUID()}`
         });
         if (values.logoFile && result?.centre?.id) {
-          const logoUrl = await uploadProfileImage(await cleanLogoFile(values.logoFile), "centre-logo", result.centre.id);
-          await invokePrivileged("dev-console", { action: "update-centre-logo", centre_id: result.centre.id, logo_url: logoUrl });
+          try {
+            // Already cleaned and sized when it was picked.
+            const logoUrl = await uploadProfileImage(values.logoFile, "centre-logo", result.centre.id);
+            await invokePrivileged("dev-console", { action: "update-centre-logo", centre_id: result.centre.id, logo_url: logoUrl });
+          } catch (error) {
+            appNotice(`Centre created, but the logo didn't upload (${error.message || "unknown error"}). Use "Upload logo" in the centres list to try again.`);
+          }
         }
-        centreOnboardingModal.result = result;
-        centreOnboardingModal.step = 3;
+        modal.result = result;
+        modal.step = 2;
+        modal.busy = false;
         await refreshPrivilegedState();
         render();
       } catch (error) {
+        modal.busy = false;
+        render();
         appNotice(error.message || "Unable to create centre.");
       }
     }

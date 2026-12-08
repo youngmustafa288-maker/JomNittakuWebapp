@@ -3,9 +3,9 @@
 // box around the logo, so it shows up tiny. When a logo appears on the page
 // this cleans it the same way uploads are cleaned (plain background made
 // see-through, empty space trimmed) and swaps in the result.
-// It also marks the logo as "round" or "square" so circular frames can
-// size it without cutting off corners. Never changes the saved file.
-import { removePlainBackground, visibleBounds } from "./logo-cleanup.js";
+// Old uploads are redrawn into the standard square (logo inside the inner
+// circle), so they fit round and square frames. Never changes the saved file.
+import { removePlainBackground, squareLogoCanvas, visibleBounds, LOGO_SIZE } from "./logo-cleanup.js";
 
 const LOGO_SELECTOR = [
   ".login-logo-badge img",
@@ -14,11 +14,14 @@ const LOGO_SELECTOR = [
   ".link-page-photo.is-logo img",
   ".link-page-footer img",
   ".cob-logo img",
+  ".dev-centre-logo-test img",
+  ".dev-centre-logo-preview",
+  ".onboarding-logo-frame img",
   "img[data-logo]"
 ].join(",");
 const MAX_SIDE = 600;
 
-// src -> { src, shape } once ready (null = leave as is)
+// src -> { src } once ready (null = leave as is)
 const done = new Map();
 const pending = new Map();
 const outputs = new Set();
@@ -33,20 +36,12 @@ function loadImage(src) {
   });
 }
 
-// Round logos have see-through corners.
-function shapeOf({ data, width, height }) {
-  const size = Math.max(1, Math.round(Math.min(width, height) * 0.08));
-  let clear = 0, total = 0;
-  const corners = [[0, 0], [width - size, 0], [0, height - size], [width - size, height - size]];
-  for (const [cx, cy] of corners) {
-    for (let y = cy; y < cy + size; y += 1) {
-      for (let x = cx; x < cx + size; x += 1) {
-        total += 1;
-        if (data[(y * width + x) * 4 + 3] < 40) clear += 1;
-      }
-    }
-  }
-  return total && clear / total > 0.8 ? "round" : "square";
+// Already in the standard shape: a square file with see-through corners
+// and nothing touching the edges (what cleanLogoFile saves).
+function isStandard(image) {
+  if (image.width !== image.height) return false;
+  const box = visibleBounds(image);
+  return Boolean(box) && box.x > 0 && box.y > 0 && box.x + box.width < image.width && box.y + box.height < image.height;
 }
 
 async function process(src) {
@@ -60,27 +55,20 @@ async function process(src) {
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     ctx.drawImage(img, 0, 0, width, height);
     const image = ctx.getImageData(0, 0, width, height); // throws if the host blocks reading
-    const changed = removePlainBackground(image);
-    const box = visibleBounds(image);
-    if (!box) return null;
-    ctx.putImageData(image, 0, 0);
-    const out = document.createElement("canvas");
-    out.width = box.width; out.height = box.height;
-    const outCtx = out.getContext("2d", { willReadFrequently: true });
-    outCtx.drawImage(canvas, box.x, box.y, box.width, box.height, 0, 0, box.width, box.height);
-    const shape = shapeOf(outCtx.getImageData(0, 0, box.width, box.height));
-    const trims = box.width < width * 0.97 || box.height < height * 0.97;
-    if (!changed && !trims) return { src, shape };
+    if (removePlainBackground(image)) ctx.putImageData(image, 0, 0);
+    else if (isStandard(image)) return { src };
+    const out = squareLogoCanvas(canvas, image, LOGO_SIZE);
+    if (!out) return null;
     const result = out.toDataURL("image/png");
     outputs.add(result);
-    return { src: result, shape };
+    return { src: result };
   } catch {
     return null; // Can't read it (e.g. blocked by the host): show it as uploaded.
   }
 }
 
 function apply(img, fit) {
-  img.dataset.logoShape = fit.shape;
+  img.dataset.logoFit = "1";
   if (img.getAttribute("src") !== fit.src) img.setAttribute("src", fit.src);
 }
 

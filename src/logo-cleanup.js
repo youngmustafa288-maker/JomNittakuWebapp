@@ -111,9 +111,52 @@ function loadImage(file) {
   });
 }
 
-// Returns a cleaned PNG file, or the original file if nothing needed doing
-// (or the browser can't process it). Never throws.
-export async function cleanLogoFile(file) {
+// Every logo is saved the same way: a 512 x 512 see-through square with the
+// logo centred and scaled so ALL of it sits inside the circle that fits in
+// that square. So the same file fits round badges, square tiles and wide
+// boxes alike, whatever shape was uploaded (round crest, wide wordmark,
+// tall shield), and nothing gets cut off by a round frame.
+export const LOGO_SIZE = 512;
+const LOGO_MARGIN = 0.06; // breathing room inside the circle
+
+// Radius (from the centre of `box`) that holds every visible pixel.
+export function enclosingRadius({ data, width }, box) {
+  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  let max = 0;
+  for (let y = box.y; y < box.y + box.height; y += 1) {
+    for (let x = box.x; x < box.x + box.width; x += 1) {
+      if (data[(y * width + x) * 4 + 3] <= 12) continue;
+      const dx = Math.max(Math.abs(x - cx), Math.abs(x + 1 - cx));
+      const dy = Math.max(Math.abs(y - cy), Math.abs(y + 1 - cy));
+      const d = dx * dx + dy * dy;
+      if (d > max) max = d;
+    }
+  }
+  return Math.sqrt(max) || Math.max(box.width, box.height) / 2;
+}
+
+// Draws the visible part of `canvas` onto a new square canvas, fitted into
+// its inner circle. `image` is the canvas's (cleaned) pixel data.
+export function squareLogoCanvas(canvas, image, size = LOGO_SIZE) {
+  const box = visibleBounds(image);
+  if (!box) return null;
+  const radius = enclosingRadius(image, box);
+  const scale = (size / 2) * (1 - LOGO_MARGIN) / radius;
+  const w = box.width * scale, h = box.height * scale;
+  const out = document.createElement("canvas");
+  out.width = size; out.height = size;
+  const ctx = out.getContext("2d", { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(canvas, box.x, box.y, box.width, box.height, (size - w) / 2, (size - h) / 2, w, h);
+  return out;
+}
+
+// Returns the logo as a cleaned 512 x 512 PNG (see above), or the original
+// file if the browser can't process it. Never throws.
+// { square: false } keeps the old result (background removed, empty space
+// trimmed, original shape) for places like the certificate artwork.
+export async function cleanLogoFile(file, { square = true } = {}) {
   try {
     if (!file?.type?.startsWith("image/") || /svg|gif/.test(file.type)) return file;
     const img = await loadImage(file);
@@ -126,14 +169,18 @@ export async function cleanLogoFile(file) {
     ctx.drawImage(img, 0, 0, width, height);
     const image = ctx.getImageData(0, 0, width, height);
     const changed = removePlainBackground(image);
-    const box = visibleBounds(image);
-    if (!box) return file;
-    const trims = box.width < width * 0.97 || box.height < height * 0.97;
-    if (!changed && !trims) return file;
-    ctx.putImageData(image, 0, 0);
-    const out = document.createElement("canvas");
-    out.width = box.width; out.height = box.height;
-    out.getContext("2d").drawImage(canvas, box.x, box.y, box.width, box.height, 0, 0, box.width, box.height);
+    if (changed) ctx.putImageData(image, 0, 0);
+    let out;
+    if (square) out = squareLogoCanvas(canvas, image);
+    else {
+      const box = visibleBounds(image);
+      if (!box) return file;
+      if (!changed && box.width >= width * 0.97 && box.height >= height * 0.97) return file;
+      out = document.createElement("canvas");
+      out.width = box.width; out.height = box.height;
+      out.getContext("2d").drawImage(canvas, box.x, box.y, box.width, box.height, 0, 0, box.width, box.height);
+    }
+    if (!out) return file;
     const blob = await new Promise(resolve => out.toBlob(resolve, "image/png"));
     if (!blob) return file;
     const name = `${(file.name || "logo").replace(/\.[^.]+$/, "")}.png`;

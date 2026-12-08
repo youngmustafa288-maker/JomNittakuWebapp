@@ -1175,12 +1175,29 @@
 .student-delete-btn { display: inline-flex; align-items: center; gap: 6px; }
 @media (max-width: 760px) { .dashboard .student-card-actions > .student-trash-btn { width: 42px; } }
 
-/* Logos in round frames (see logo-fit.js): round logos fill the circle,
-   square ones get room so their corners aren't cut off. */
+/* Logos (see logo-cleanup.js / logo-fit.js). Every logo is shown as a
+   standard square with the logo inside its inner circle and the margin
+   already built in, so one size fits round badges and square tiles alike.
+   Logos that couldn't be processed keep some padding as a fallback. */
 .login-logo-badge img,
 .link-page-photo.is-logo img,
 .cob-logo img { padding: 15%; box-sizing: border-box; object-fit: contain; }
-.login-logo-badge img[data-logo-shape="round"],
-.link-page-photo.is-logo img[data-logo-shape="round"],
-.cob-logo img[data-logo-shape="round"] { padding: 3%; }
-.sidebar-brand-mark.has-logo img[data-logo-shape="round"] { border-radius: 50%; }
+.login-logo-badge img[data-logo-fit],
+.link-page-photo.is-logo img[data-logo-fit],
+.cob-logo img[data-logo-fit],
+.sidebar-brand-mark.has-logo img[data-logo-fit],
+.dev-centre-logo-test img[data-logo-fit],
+img.dev-centre-logo-preview[data-logo-fit] { padding: 0; object-fit: contain; }
+.sidebar-brand-mark.has-logo:has(img[data-logo-fit]) { padding: 0; }
+
+/* New centre form: logo preview in the same round frame as the login page */
+.onboarding-logo-row { display: flex; align-items: center; gap: 14px; }
+.onboarding-logo-frame { flex: 0 0 auto; width: 72px; height: 72px; border-radius: 50%; border: 3px solid #c81e45; background: #fff; display: grid; place-items: center; overflow: hidden; font-size: .75rem; text-align: center; }
+.onboarding-logo-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.onboarding-logo-row > div:last-child { min-width: 0; flex: 1; }
+.centre-onboarding-modal .primary-btn:disabled { opacity: .65; cursor: progress; }
+/* Phones: keep the form at the top so it doesn't jump when the keyboard
+   closes (that jump made the first tap on a button miss). */
+@media (max-width: 760px) {
+  .onboarding-backdrop.open { align-items: flex-start; overflow-y: auto; padding: 16px; }
+}
